@@ -5,7 +5,11 @@ import {join} from "node:path";
 import {RobinRPC} from "./robin-rpc.mjs";
 import {message,decodeModes,queryFrames,decodeAnswer} from "./robin-wire.mjs";
 import {prepareChat,toolMessage} from "../chat.mjs";
-import {AppError} from "../common.mjs";
+import {AppError,object} from "../common.mjs";
+const robinThinking = new Map([
+  ["none", undefined], ["minimal", 1], ["low", 1], ["medium", 4],
+  ["high", 2], ["xhigh", 2], ["max", 2],
+]);
 // Native in-process implementation. No sidecar server, vendored service or localhost HTTP.
 export class Robin {
  constructor({dataDir,logger,rpc=new RobinRPC(),tokenProvider,accounts=new GoogleAccounts(dataDir)}={}){Object.assign(this,{dir:join(dataDir,"backends","robin"),logger,rpc,tokenProvider,registry:accounts});this.cursor=0;this.active=0;this.conversations=new Map();this.cache=new Map();}
@@ -24,14 +28,19 @@ export class Robin {
   const accounts=verificationAccount?[verificationAccount]:(await this.accounts()).filter(a=>backendEnabled(a,"robin")&&["verified","authenticated"].includes(a.grants?.robin));if(!accounts.length)throw new AppError(401,"请先完成 Google / Robin 授权","backend_auth_required");
   if(path==="/v1/models"){const all=new Map();for(const account of accounts)for(const m of await this.modes(account,signal))all.set(m.id,{id:m.id,object:"model",owned_by:"robin"});return{response:Response.json({object:"list",data:[...all.values()]}),release:()=>{}};}
   if(path!=="/v1/chat/completions")throw new AppError(400,"不支持此 Robin 接口");
-  const parsed=prepareChat(input,value=>value);if(input.reasoning_effort&&!['low','medium','high'].includes(input.reasoning_effort))throw new AppError(400,"Robin 支持 low、medium、high 思考强度","unsupported_parameter");
+  const {reasoning_effort: effort, ...chatInput} = object(input);
+  // ASVS 2.2.1: only the supported effort values can select a Robin protocol setting.
+  if (effort != null && !robinThinking.has(effort))
+    throw new AppError(400, "Robin 的 reasoning_effort 支持 none、minimal、low、medium、high、xhigh、max", "unsupported_parameter");
+  const parsed = prepareChat(chatInput, value => value);
+  if (effort === "none") parsed.ignoredParameters.push("reasoning_effort");
   const account=input.account_id?accounts.find(a=>a.id===input.account_id):accounts[this.cursor++%accounts.length];if(!account)throw new AppError(404,"指定 Robin 账号不可用","no_eligible_account");
   const owner=Symbol();this.active++;
   let conversation="",cleaned=false,submitted=false;
   try{
    const models=await this.modes(account,signal),base=input.model.replace(/-(?:low|medium|high)$/,""),model=models.find(m=>m.id===input.model||m.id===base);if(!model)throw new AppError(404,"Robin 账号不支持此模型","model_not_found");
    const token=await this.token(account),shards=new Map();let confirmed=false;submitted=true;
-   for await(const frame of this.rpc.call("ProcessQuery",queryFrames(parsed.prompt,model.mode,{low:1,medium:4,high:2}[input.reasoning_effort]),{token,signal,bidi:true})){
+   for await(const frame of this.rpc.call("ProcessQuery",queryFrames(parsed.prompt,model.mode,robinThinking.get(effort)),{token,signal,bidi:true})){
     const answer=decodeAnswer(frame);if(answer.conversation){if(this.conversations.has(answer.conversation)&&this.conversations.get(answer.conversation)!==owner)throw new AppError(502,"Robin 返回了另一请求正在使用的会话","backend_isolation_failed");if(conversation&&conversation!==answer.conversation)throw new AppError(502,"Robin 在生成中切换了会话","backend_isolation_failed");conversation=answer.conversation;this.conversations.set(conversation,owner);}
     if(answer.effectiveMode&&answer.effectiveMode!==model.mode)throw new AppError(502,"Robin 上游切换了请求的模型，已拒绝冒充原模型返回","backend_model_changed");
     for(const part of answer.shards)if(part.text)shards.set(part.id||"default",part.text);

@@ -1,6 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {Robin} from '../src/backends/robin.mjs';
 import {RobinRPC} from '../src/backends/robin-rpc.mjs';
+import {first, message} from '../src/backends/robin-wire.mjs';
+
+test('Robin maps reasoning effort before calling upstream and reports default thinking for none', async () => {
+ const account = {id: 'synthetic-account', grants: {robin: 'verified'}};
+ const models = [{id: 'gemini-auto', mode: 'synthetic-mode'}];
+ const shard = message([[1, 'answer'], [7, 'OK']]);
+ const answer = message([[1003, message([[1, message([[1, shard], [2, message([[1, 'synthetic-conversation']])]])]])]]);
+ const sent = [];
+ const rpc = {
+  async *call(method, frames) {
+   if (method === 'DeleteConversation') return;
+   assert.equal(method, 'ProcessQuery');
+   const initial = first(frames[0].data, 1000).value;
+   const context = first(first(initial, 1001).value, 1).value;
+   sent.push(first(context, 48)?.value);
+   yield answer;
+  },
+ };
+ const robin = new Robin({dataDir: 'synthetic', rpc, tokenProvider: async () => 'synthetic-token'});
+ robin.cache.set(account.id, {at: Date.now(), models});
+ const json = {model: 'gemini-auto', messages: [{role: 'user', content: 'Reply with OK'}]};
+ const execute = effort => robin.execute('/v1/chat/completions', {
+  json: {...json, reasoning_effort: effort}, verificationAccount: account,
+ });
+
+ for (const [effort, expected] of [[undefined, undefined], ['none', undefined], ['minimal', 1n],
+  ['low', 1n], ['medium', 4n], ['high', 2n], ['xhigh', 2n], ['max', 2n]]) {
+  const {response} = await execute(effort);
+  const body = await response.json();
+  assert.equal(body.choices[0].message.content, 'OK');
+  assert.deepEqual(body.ai_bridge.ignored_parameters, effort === 'none' ? ['reasoning_effort'] : []);
+  assert.equal(sent.pop(), expected);
+ }
+ for (const effort of ['invalid', 1, ['high']]) {
+  await assert.rejects(execute(effort), {status: 400, code: 'unsupported_parameter'});
+ }
+ assert.deepEqual(sent, []);
+});
 
 test('Robin cancellation interrupts pending TLS and never opens an HTTP/2 stream',async()=>{
  let opened=0,entered;
