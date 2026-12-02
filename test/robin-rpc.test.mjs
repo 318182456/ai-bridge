@@ -41,6 +41,34 @@ test('Robin maps reasoning effort before calling upstream and reports default th
  assert.deepEqual(sent, []);
 });
 
+test('Robin returns a validated client tool call through SSE and cleans its conversation', async () => {
+ const account={id:'synthetic-account',grants:{robin:'verified'}};
+ const models=[{id:'gemini-auto',mode:'synthetic-mode'}];
+ const toolJson=JSON.stringify({content:'',tool_calls:[{name:'lookup',arguments:{id:7}}]});
+ const shard=message([[1,'answer'],[7,'```json\n'+toolJson+'\n```']]);
+ const answer=message([[1003,message([[1,message([[1,shard],[2,message([[1,'synthetic-conversation']])]])]])]]);
+ const methods=[];
+ const rpc={async *call(method){
+  methods.push(method);
+  if(method==='ProcessQuery')yield answer;
+ }};
+ const robin=new Robin({dataDir:'synthetic',rpc,tokenProvider:async()=>'synthetic-token'});
+ robin.cache.set(account.id,{at:Date.now(),models});
+ const {response}=await robin.execute('/v1/chat/completions',{verificationAccount:account,json:{
+  model:'gemini-auto',stream:true,messages:[{role:'user',content:'Look up item 7'}],
+  tools:[{type:'function',function:{name:'lookup',parameters:{type:'object',properties:{id:{type:'integer'}},required:['id']}}}],
+ }});
+ const chunks=(await response.text()).split('\n\n');
+ const firstChunk=JSON.parse(chunks[0].slice('data: '.length));
+ const lastChunk=JSON.parse(chunks[1].slice('data: '.length));
+ assert.deepEqual(firstChunk.choices[0].delta.tool_calls[0].function,{name:'lookup',arguments:'{"id":7}'});
+ assert.equal(firstChunk.choices[0].delta.tool_calls[0].index,0);
+ assert.equal(firstChunk.choices[0].finish_reason,null);
+ assert.equal(lastChunk.choices[0].finish_reason,'tool_calls');
+ assert.equal(chunks[2],'data: [DONE]');
+ assert.deepEqual(methods,['ProcessQuery','DeleteConversation']);
+});
+
 test('Robin cancellation interrupts pending TLS and never opens an HTTP/2 stream',async()=>{
  let opened=0,entered;
  const ready=new Promise(resolve=>entered=resolve);

@@ -27,6 +27,26 @@ test("tool choice, parallel limits, supplied schemas and message pairing are enf
   const empty = prepare(input({tools: [tool(false)], tool_choice: "none"}));
   assert.equal(toolMessage({structured_output: {content: "hello", tool_calls: []}}, empty.tooling).content, "hello");
 });
+test("tool output accepts JSON envelopes and argument objects but still validates the declared schema", () => {
+  const p = prepare(input({tools: [tool({
+    type: "object", properties: {count: {type: "integer"}}, required: ["count"], additionalProperties: false,
+  })]}));
+  const output = args => ({content: "", tool_calls: [{name: "state", arguments: args}]});
+  const fenced = value => "```json\n" + JSON.stringify(value) + "\n```";
+  for (const result of [
+    {response: fenced(output({count: 2}))},
+    {structured_output: JSON.stringify(output({count: 2}))},
+    {structured_output: output('{"count":2}')},
+  ]) {
+    const message = toolMessage(result, p.tooling, "Robin");
+    assert.equal(message.tool_calls[0].function.arguments, '{"count":2}');
+  }
+  assert.throws(() => toolMessage({response: fenced(output({count: "secret-test"}))}, p.tooling, "Robin"),
+    error => error.code === "invalid_tool_output" && /Robin.*Schema/.test(error.message) && !error.message.includes("secret-test"));
+  assert.throws(() => toolMessage({response: "Commentary\n" + fenced(output({count: 2}))}, p.tooling),
+    /输出不是有效 JSON/);
+  assert.throws(() => toolMessage({structured_output: output([2])}, p.tooling), /工具参数必须是 JSON 对象/);
+});
 test("response_format supports text, json_object and json_schema with validation and schema compilation", () => {
   const text = prepare(input({response_format: {type: "text"}}));
   assert.equal(text.schema, undefined);

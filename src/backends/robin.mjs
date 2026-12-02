@@ -48,11 +48,17 @@ export class Robin {
     if(answer.done){confirmed=true;break;}
    }
    const text=[...shards.values()].join("");if(!text.trim())throw new AppError(502,"Robin 返回空响应","backend_response_empty");
-   const assistant=toolMessage({response:text},parsed.tooling);const payload={id:"chatcmpl-"+randomUUID(),object:"chat.completion",created:Math.floor(Date.now()/1000),model:input.model,choices:[{index:0,message:assistant,finish_reason:assistant.tool_calls?.length?"tool_calls":"stop"}],ai_bridge:{backend:"robin",account_id:account.id,completion_confirmed:confirmed,usage_source:"not_reported",ignored_parameters:parsed.ignoredParameters,tool_mode:parsed.tooling?"prompt-emulated":null}};
+   const assistant=toolMessage({response:text},parsed.tooling,"Robin");const payload={id:"chatcmpl-"+randomUUID(),object:"chat.completion",created:Math.floor(Date.now()/1000),model:input.model,choices:[{index:0,message:assistant,finish_reason:assistant.tool_calls?.length?"tool_calls":"stop"}],ai_bridge:{backend:"robin",account_id:account.id,completion_confirmed:confirmed,usage_source:"not_reported",ignored_parameters:parsed.ignoredParameters,tool_mode:parsed.tooling?"prompt-emulated":null}};
    if(!conversation)throw new AppError(502,"Robin 缺少会话标识，无法确认上下文隔离","backend_isolation_failed");
    for await(const _ of this.rpc.call("DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],{token})){}cleaned=true;
    if(!verificationAccount&&account.grants?.robin==="authenticated"){account.grants.robin="verified";account.state="ready";account.checked_at=new Date().toISOString();await this.registry.put(account);}
-   if(input.stream){const chunk={...payload,object:"chat.completion.chunk",choices:[{index:0,delta:assistant,finish_reason:null}]};const finish={...payload,object:"chat.completion.chunk",choices:[{index:0,delta:{},finish_reason:payload.choices[0].finish_reason}]};return{response:new Response("data: "+JSON.stringify(chunk)+"\n\ndata: "+JSON.stringify(finish)+"\n\ndata: [DONE]\n\n",{headers:{"content-type":"text/event-stream","x-stream-mode":"buffered"}}),release:()=>{}};}
+   if(input.stream){
+    const delta={...assistant};
+    if(assistant.tool_calls)delta.tool_calls=assistant.tool_calls.map((call,index)=>({index,...call}));
+    const chunk={...payload,object:"chat.completion.chunk",choices:[{index:0,delta,finish_reason:null}]};
+    const finish={...payload,object:"chat.completion.chunk",choices:[{index:0,delta:{},finish_reason:payload.choices[0].finish_reason}]};
+    return{response:new Response("data: "+JSON.stringify(chunk)+"\n\ndata: "+JSON.stringify(finish)+"\n\ndata: [DONE]\n\n",{headers:{"content-type":"text/event-stream","x-stream-mode":"buffered"}}),release:()=>{}};
+   }
    return{response:Response.json(payload),release:()=>{}};
   }finally{
    if(conversation&&!cleaned){try{const token=await this.token(account);for await(const _ of this.rpc.call("DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],{token})){}cleaned=true;}catch{}}
