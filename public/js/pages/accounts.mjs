@@ -156,15 +156,32 @@ function renderAccounts() {
     if(a.google){
       button("登录 / 更新凭据",()=>localLogin.begin(a.google.id,"aist"),{backend:"aist",kind:"login"});
       button("登录 / 更新凭据",()=>localLogin.begin(a.google.id,"robin"),{backend:"robin",kind:"login"});
-      for(const [backend,label] of [["aist","AIST"],["robin","Robin"]])button("校验并测试",async()=>{
-        feedbackRow(a.id,"正在读取 "+label+" 模型目录并进行一次实际测试…");
-        try{const result=await api("/api/backends/"+backend+"/accounts/"+a.google.id+"/verify",{method:"POST",data:{}});await refresh();feedbackRow(a.id,label+" 校验通过").append(text("p",result.model+" · "+result.models+" 个模型，已完成一次实际生成。"));}
-        catch(error){await refresh();const cell=feedbackRow(a.id,label+" 校验失败");cell.append(text("p",error.message,"status-error"));
-          const updated=directory().find(row=>row.id===a.id);
-          const failure=updated?.google?.verification?.robin;
-          if(backend==='robin'&&failure?.state==='failed'&&failure.code===error.code)appendRobinDiagnostic(cell,failure);
+      for(const [backend,label] of [["aist","AIST"],["robin","Robin"]]){
+        const recovery=backend==='robin'&&a.google.grants?.robin==='needs_conversation_cleanup';
+        function confirmCleanup(){
+          const cell=feedbackRow(a.id,'确认 Robin 旧会话已清理');
+          cell.append(text('p','程序无法定位某些旧会话。请先在官方 Gemini 中检查并清理这些会话，然后确认继续校验。'));
+          const confirm=text('button','已确认清理，继续校验');confirm.type='button';
+          confirm.onclick=()=>{confirm.disabled=true;void verify(true);};cell.append(confirm);
         }
-      },{backend,kind:"verify"});
+        async function verify(cleanupConfirmed=false){
+          feedbackRow(a.id,recovery?'正在处理清理并校验…':'正在读取 '+label+' 模型目录并进行一次实际测试…');
+          try{
+            const result=await api('/api/backends/'+backend+'/accounts/'+a.google.id+'/verify',{method:'POST',data:cleanupConfirmed?{cleanup_confirmed:true}:{}});
+            await refresh();feedbackRow(a.id,label+' 校验通过').append(text('p',result.model+' · '+result.models+' 个模型，已完成一次实际生成。'));
+          }catch(error){
+            await refresh();
+            if(error.code==='robin_cleanup_confirmation_required'){confirmCleanup();return;}
+            const cell=feedbackRow(a.id,label+' 校验失败');cell.append(text('p',error.message,'status-error'));
+            const failure=directory().find(row=>row.id===a.id)?.google?.verification?.robin;
+            if(backend==='robin'&&failure?.state==='failed'&&failure.code===error.code)appendRobinDiagnostic(cell,failure);
+          }
+        }
+        button(recovery?'处理清理并校验':'校验并测试',()=>{
+          if(recovery&&a.google.robin_cleanup_confirmation!==false)return confirmCleanup();
+          return verify();
+        },{backend,kind:'verify'});
+      }
 
       for(const id of ["aist","robin"]){const enabled=googleBackendEnabled(a.google,id);const toggle=button(enabled?"停用":"启用",async()=>{await api("/api/backends/aist/accounts/"+a.google.id,{method:"PATCH",data:{backend:id,enabled:!enabled}});expanded.delete(a.id);panels.delete(a.id);await refresh();},{backend:id,kind:"toggle"});if(!googleBackendAuthorized(a.google,id)){toggle.disabled=true;toggle.title="请先完成此后端的凭据同步或授权";}}
       for(const [backend,label]of [["aist","AIST"],["robin","Robin"]])button("删除 "+label+" 授权",async()=>{

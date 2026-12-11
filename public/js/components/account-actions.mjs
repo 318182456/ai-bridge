@@ -61,10 +61,13 @@ export function accountBackendStates(account){
   const verificationError=verification?.state==='failed'?verification:null,runtime=id==='robin'?g?.robin_error:null;
   const failure=runtime&&(!verificationError||Date.parse(runtime.checked_at)>=Date.parse(verificationError.checked_at))?runtime:verificationError;
   const error=failure?.message||null;
-  const needsLogin=reauthCodes.has(failure?.code)||failure?.diagnostic?.grpc_status===16;
+  const needsLogin=reauthCodes.has(failure?.code);
   if(id==='robin'&&grant==='needs_conversation_cleanup'){
-   const detail=error?(failure===runtime?'最近请求：':'最近校验：')+error+'。':'';
-   result[id]={label:'会话清理待确认',tone:'status-error',loginRequired:true,error:'已暂停调度。'+detail+'请更新 Robin 凭据并完成校验。',failure};
+   const legacyGate=failure?.code==='backend_auth_required'&&!failure.diagnostic;
+   const loginRequired=needsLogin&&!legacyGate;
+   const detail=error&&!legacyGate?(failure===runtime?'最近请求：':'最近校验：')+error+'。':'';
+   const next=loginRequired?'请更新 Robin 凭据后继续处理清理。':g.robin_cleanup_confirmation!==false?'请先在官方 Gemini 中检查旧会话，确认清理后再校验。':'校验会使用已有授权重试清理。';
+   result[id]={label:'会话清理待确认',tone:'status-error',loginRequired,error:'已暂停调度。'+detail+next,failure:legacyGate?null:failure};
    continue;
   }
   if(id==='robin'&&grant==='needs_attention'){

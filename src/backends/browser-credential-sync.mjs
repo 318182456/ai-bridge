@@ -12,7 +12,10 @@ export async function syncBrowserCredential({accounts,grants,verify},input,signa
  try{
   if(signal?.aborted)throw new AppError(499,'同步已取消','cancelled');
   if(input.target==='aist'){const cookies=googleCookies(input.cookies),revision=randomUUID();await grants.save(account.id,{...before,aist:{cookies,authuser:input.authuser,revision}});account.cookie_revision=revision;account.authuser=input.authuser;account.grants.aist='synced';}
-  else{await grants.bindRobin(account,input.oauth_token,signal);account.grants.robin='authenticated';}
+  else{
+   await grants.bindRobin(account,input.oauth_token,signal);
+   account.grants.robin=old?.grants?.robin==='needs_conversation_cleanup'||old?.robin_cleanup?'needs_conversation_cleanup':'authenticated';
+  }
   saved=true;if(signal?.aborted)throw new AppError(499,'同步已取消','cancelled');
   if(!old||!Object.values(old.grants||{}).includes('verified'))account.enabled=true;
   // ASVS 2.3.1: a Robin sync can newly enable scheduling only after generation verification.

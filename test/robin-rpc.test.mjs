@@ -135,6 +135,9 @@ test("Robin records only safe fixed gRPC causes from headers or trailers", async
  t.after(()=>malformed.close());
  await assert.rejects(collectRpc(malformed,"DeleteConversation"),error=>
   error.code==="backend_rpc_failed"&&error.robinDiagnostic.grpc_status===null);
+ const missing=fixtureRpc({headers:{}});
+ t.after(()=>missing.close());
+ await assert.rejects(collectRpc(missing,"DeleteConversation"),{code:"backend_cleanup_unconfirmed"});
 });
 
 test("Robin has an independent deadline for conversation cleanup", async t => {
@@ -170,4 +173,37 @@ test("Robin retains a runtime cleanup error with the existing account isolation"
  assert.equal(account.backend_enabled.aist,true);
  assert.equal(account.robin_error.diagnostic.rpc,"DeleteConversation");
  assert.equal(account.robin_error.code,"backend_timeout");
+ assert.deepEqual(account.robin_cleanup,{pending:["current-conversation"],unknown:false,restore_enabled:true});
+ assert.equal(account.enabled,true);
+});
+
+test("Robin verifies an explicit pre-data auth refusal without replaying generation or isolating the account",async()=>{
+ const rejected=fixtureRpc({headers:{"grpc-status":"16"}});let refusal;
+ try{await collectRpc(rejected,"ProcessQuery");}catch(error){refusal=error;}finally{rejected.close();}
+ assert.equal(refusal.rejectedWithoutData,true);
+ const a={id:"runtime-fixture",enabled:true,grants:{robin:"verified"}};
+ const registry={list:async()=>[structuredClone(a)],get:async()=>a,put:async()=>{}};
+ const used=[],calls=[];
+ const robin=new Robin({dataDir:"synthetic",accounts:registry,tokenProvider:async(_id,_signal,{rejectedToken})=>{
+  used.push(rejectedToken);return rejectedToken?"renewed":"original";
+ },rpc:{async *call(method){calls.push(method);throw refusal;}}});
+ robin.cache.set(a.id,{at:Date.now(),models:[{id:"gemini-auto",mode:"synthetic"}]});
+ await assert.rejects(robin.execute("/v1/chat/completions",{json:{model:"gemini-auto",messages:[{role:"user",content:"OK"}]}}),{code:"robin_access_refreshed"});
+ assert.deepEqual(calls,["ProcessQuery"]);assert.deepEqual(used,[undefined,"original"]);
+ assert.equal(a.grants.robin,"verified");assert.equal(a.robin_cleanup,undefined);
+});
+
+test("Robin retries only stored owned conversation IDs and keeps legacy cases isolated until confirmed",async()=>{
+ const a={id:"runtime-fixture",enabled:false,grants:{robin:"needs_conversation_cleanup"},backend_enabled:{robin:true}};
+ const ids=[],registry={put:async()=>{}};
+ const robin=new Robin({dataDir:"synthetic",accounts:registry,tokenProvider:async()=>"synthetic",rpc:{async *call(method,[frame]){
+  assert.equal(method,"DeleteConversation");ids.push(first(frame.data,1).value.toString());
+ }}});
+ await assert.rejects(robin.recoverCleanup(a,undefined,false),{code:"robin_cleanup_confirmation_required"});
+ assert.deepEqual(ids,[]);
+ assert.equal(await robin.recoverCleanup(a,undefined,true),true);
+ a.robin_cleanup.pending.push("owned-id");
+ assert.equal(await robin.recoverCleanup(a,undefined,false),true);
+ assert.deepEqual(ids,["owned-id"]);assert.deepEqual(a.robin_cleanup.pending,[]);
+ assert.equal(a.grants.robin,"needs_conversation_cleanup");
 });

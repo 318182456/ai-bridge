@@ -137,7 +137,7 @@ export async function createApplication(options = {}) {
   const googleAccounts=new GoogleAccounts(dataDir,storage),googleGrants=new GoogleGrants(dataDir,{storage});
   if(options.aistudio)backends.register("aist",options.aistudio);
   else backends.register("aist",new AIStudio({dataDir,logger,engine:new BrowserEngine({root:dataDir,logger,accounts:googleAccounts,vault:authVault,credentialProvider:async id=>(await googleGrants.read(id)).aist})}));
-  backends.register("robin",options.robin||new Robin({dataDir,logger,accounts:googleAccounts,tokenProvider:id=>googleGrants.robinToken(id)}));
+  backends.register("robin",options.robin||new Robin({dataDir,logger,accounts:googleAccounts,tokenProvider:(id,signal,options)=>googleGrants.robinToken(id,signal,options)}));
   const browserSync=new BrowserSync({auth,accounts:googleAccounts,queue,logger,process:options.browserSyncProcess|| ((input,signal,progress)=>syncBrowserCredential({accounts:googleAccounts,grants:googleGrants,verify:(id,backend,signal,step)=>verifyGoogleAccount({accounts:googleAccounts,backends},id,backend,signal,step,{enableRobinAfterSync:true})},input,signal,progress))});
   backends.register("agy",{status:()=>({state:"managed",active_requests:queue.running}),close:async()=>{}});
   async function perform(params, signal, context={}) {
@@ -209,7 +209,14 @@ export async function createApplication(options = {}) {
   registerBackendAuthorization({register,send,accounts:googleAccounts,grants:googleGrants,backends,queue,sync:browserSync,store,sessions,runner,loginManager,authVault,dataDir});
   registerBrowserSync({register,send,body,auth,sync:browserSync,script:browserSyncScript});
   registerGoogleAccounts({register,send,body,accounts:googleAccounts,store,queue,sync:browserSync,browser:backends.get("aist").engine?.browser||{}});
-  register("POST",/^\/api\/backends\/(aist|robin)\/accounts\/(g_[a-f0-9]{24})\/verify$/,"mutation",async({req,res,match,signal})=>{const input=await body(req);if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length)throw new AppError(400,"校验无需参数");send(res,await queue.add(s=>verifyGoogleAccount({accounts:googleAccounts,backends},match[2],match[1],s),signal,{key:match[2],lane:"login",cancelable:true,metadata:{kind:"verification",account_id:match[2],summary:"读取目录并测试 "+match[1]}}));});
+  register("POST",/^\/api\/backends\/(aist|robin)\/accounts\/(g_[a-f0-9]{24})\/verify$/,"mutation",async({req,res,match,signal})=>{
+    const input=await body(req),[,backend,accountId]=match;
+    if(!input||typeof input!=="object"||Array.isArray(input)||
+       Object.keys(input).some(key=>backend!=="robin"||key!=="cleanup_confirmed"||input[key]!==true))
+      throw new AppError(400,"校验参数无效");
+    send(res,await queue.add(s=>verifyGoogleAccount({accounts:googleAccounts,backends},accountId,backend,s,undefined,{cleanupConfirmed:input.cleanup_confirmed===true}),
+      signal,{key:accountId,lane:"login",cancelable:true,metadata:{kind:"verification",account_id:accountId,summary:"读取目录并测试 "+backend}}));
+  });
   const aistChat=registerAIStudio({register,body,send,backends,queue,store,logger});
   const robinChat=registerAIStudio({register,body,send,backends,queue,store,logger},"robin");
   registerTasks({register,send,tasks,owner:sessionOwner});

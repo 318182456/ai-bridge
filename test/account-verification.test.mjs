@@ -11,7 +11,7 @@ test('Robin browser sync enables after verification and preserves the other back
  const old=f.get().a;
  old.enabled=true;
  old.backend_enabled={aist:true,robin:false};
- old.grants={aist:'verified',robin:'needs_conversation_cleanup'};
+ old.grants={aist:'verified',robin:'authenticated'};
  const grants={read:async()=>({}),bindRobin:async()=>{}};
  const verify=(id,backend,signal,step)=>{
   assert.deepEqual(f.get().a.backend_enabled,{aist:true,robin:false});
@@ -21,6 +21,26 @@ test('Robin browser sync enables after verification and preserves the other back
  assert.equal(synced.verified,true);
  assert.deepEqual(f.get().a.backend_enabled,{aist:true,robin:true});
  assert.equal(f.get().a.grants.robin,'verified');
+});
+
+test('Robin recovery uses the saved grant, keeps legacy isolation on rebind, and restores scheduling only after verification',async()=>{
+ const f=fixture(),a=f.get().a,robin=f.backends.get('robin');
+ a.grants={aist:'verified',robin:'needs_conversation_cleanup'};
+ a.backend_enabled={aist:true,robin:false};a.enabled=true;
+ let recoveryAttempts=0;
+ robin.recoverCleanup=async(account,_signal,confirmed)=>{
+  recoveryAttempts++;
+  assert.equal(account.grants.robin,'needs_conversation_cleanup');
+  if(!confirmed)throw new AppError(409,'legacy cleanup','robin_cleanup_confirmation_required');
+  return true;
+ };
+ await assert.rejects(syncBrowserCredential({...f,grants:{read:async()=>({}),bindRobin:async()=>{}},verify:(id,backend,signal,progress)=>
+   verifyGoogleAccount(f,id,backend,signal,progress,{enableRobinAfterSync:true})},
+  {account_id:id,expected_email:a.email,target:'robin',oauth_token:'synthetic'}),{code:'robin_cleanup_confirmation_required'});
+ assert.equal(f.get().calls,0);assert.equal(f.get().a.grants.robin,'needs_conversation_cleanup');
+ const verified=await verifyGoogleAccount(f,id,'robin',undefined,undefined,{cleanupConfirmed:true});
+ assert.equal(recoveryAttempts,2);assert.equal(f.get().calls,1);assert.equal(verified.verified,true);
+ assert.deepEqual(f.get().a.backend_enabled,{aist:true,robin:true});
 });
 
 test('Robin browser sync keeps a disabled backend off on generation failure or cancellation', async () => {

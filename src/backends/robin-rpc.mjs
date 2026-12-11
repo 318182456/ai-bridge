@@ -31,7 +31,7 @@ export class RobinRPC {
   signal?.addEventListener("abort",cancel,{once:true});
   const timeout=method==="DeleteConversation"?Math.min(this.timeout,this.cleanupTimeout):this.timeout;
   const timer=setTimeout(cancel,timeout);timer.unref?.();
-  let stream,writer,status=null,invalidStatus=false,httpStatus=0,reason=null;
+  let stream,writer,status=null,invalidStatus=false,httpStatus=0,reason=null,receivedData=false;
   const readStatus=headers=>{
    if(headers["grpc-status"]==null)return;
    const value=String(headers["grpc-status"]);
@@ -45,11 +45,15 @@ export class RobinRPC {
    const abort=()=>stream.close(http2.constants.NGHTTP2_CANCEL);controller.signal.addEventListener("abort",abort,{once:true});if(controller.signal.aborted)abort();
    stream.on("response",h=>{httpStatus=Number(h[":status"]);readStatus(h);});stream.on("trailers",readStatus);
    writer=(async()=>{for(const frame of frames){if(controller.signal.aborted)break;stream.write(grpc(frame.data));if(frame.delay)await sleep(frame.delay,undefined,{signal:controller.signal});}if(!bidi&&!controller.signal.aborted)stream.end();})();writer.catch(()=>{});
-   const decoder=new GrpcDecoder();for await(const bytes of stream){if(controller.signal.aborted)break;for(const payload of decoder.feed(bytes))yield payload;}
+   const decoder=new GrpcDecoder();for await(const bytes of stream){if(controller.signal.aborted)break;if(bytes.length)receivedData=true;for(const payload of decoder.feed(bytes))yield payload;}
    if(controller.signal.aborted)throw cancelled();
+   if(method==="DeleteConversation"&&httpStatus===200&&!invalidStatus&&status===null)
+    throw robinError(new AppError(502,"Robin 未确认会话已清理","backend_cleanup_unconfirmed"),phase);
    if(httpStatus!==200||invalidStatus||(status!==null&&status!==0)){
     const suffix=status!=null&&status!==0?"（gRPC "+status+"）":"";
-    throw robinError(new AppError(status===16?401:status===7?403:status===8?429:502,"Robin 上游拒绝请求"+suffix,"backend_rpc_failed"),phase,status,reason);
+    const error=robinError(new AppError(status===16?401:status===7?403:status===8?429:502,"Robin 上游拒绝请求"+suffix,"backend_rpc_failed"),phase,status,reason);
+    if(httpStatus===200&&status===16&&!receivedData)error.rejectedWithoutData=true;
+    throw error;
    }
    decoder.finish();
   }catch(error){
