@@ -18,7 +18,7 @@ export function registerBackendAuthorization({register,send,accounts,grants,back
    const robin=backends.get('robin');await grants.pending.get(id)?.catch(()=>{});
    const credentials=await grants.read(id);delete credentials[backend];await grants.save(id,credentials);
    if(backend==='aist'){await backends.get('aist').engine.browser.checkpoint(id,{requireIdle:true});await forgetProfile(authVault,dataDir,'google',id);a.models=[];a.cookie_revision=null;a.authuser=null;}
-   else{robin.cache.delete(id);a.robin_models=[];}
+   else{robin.cache.delete(id);a.robin_models=[];delete a.robin_error;}
    a.grants={...a.grants,[backend]:'not_authorized'};a.verification={...a.verification};delete a.verification[backend];a.catalog_updated_at={...a.catalog_updated_at};delete a.catalog_updated_at[backend];
    a.enabled=backendEnabled(a,'aist')||backendEnabled(a,'robin');a.state=Object.values(a.grants).includes('verified')?'ready':Object.values(a.grants).some(g=>['synced','authenticated'].includes(g))?'authenticated':'not_logged_in';
    await accounts.save();

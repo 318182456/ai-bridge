@@ -12,7 +12,7 @@ test('row keeps only two entries; backend actions and deletions stay in their ow
  const restore=dom();let invoked=0,opened=0,closed=0;try{const actions=createAccountActions({account,onOpen:()=>opened++,onError:()=>assert.fail('unexpected error')});
  for(const backend of ['aist','robin','agy']){actions.add('Login',()=>invoked++,{backend,kind:'login'});actions.add('Delete '+backend,()=>invoked++,{backend,danger:true});}actions.add('Rename',()=>invoked++);actions.add('Remove record',()=>invoked++,{danger:true});
  const {bar,manage}=actions.row();assert.equal(bar.children.length,2);assert.equal(bar.children[0].textContent,'管理后端');assert.equal(bar.children[1].children[0].textContent,'账号操作');assert.equal(invoked,0);assert.equal(descendants(bar).filter(n=>n.tagName==='button').length,3);manage.onclick();assert.equal(opened,1);
- const panel=actions.panel(accountBackendStates(account),()=>closed++),cards=descendants(panel).filter(n=>n.tagName==='section');assert.equal(cards.length,3);for(const [i,id]of ['aist','robin','agy'].entries()){const deletion=descendants(cards[i]).find(n=>n.textContent==='Delete '+id);assert.equal(deletion.parent.tagName,'details');assert.equal(deletion.parent.children[0].textContent,'删除授权');assert.equal(descendants(cards[i]).filter(n=>n.tagName==='button').length,2);}
+ const panel=actions.panel(accountBackendStates(account),()=>closed++),cards=descendants(panel).filter(n=>n.tagName==='section');assert.equal(cards.length,3);for(const [i,id]of ['robin','aist','agy'].entries()){const deletion=descendants(cards[i]).find(n=>n.textContent==='Delete '+id);assert.equal(deletion.parent.tagName,'details');assert.equal(deletion.parent.children[0].textContent,'删除授权');assert.equal(descendants(cards[i]).filter(n=>n.tagName==='button').length,2);}
  const close=descendants(panel).find(n=>n.textContent==='收起');close.onclick();assert.equal(closed,1);assert.equal(invoked,0);assert.equal(descendants(panel).some(n=>'innerHTML' in n),false);
  }finally{restore();}
 });
@@ -26,5 +26,15 @@ test('short status preserves disabled/error semantics and native-only rows have 
  const paused=accountBackendStates({google:{enabled:true,backend_enabled:{robin:true},grants:{robin:'needs_conversation_cleanup'},verification:{robin:{state:'failed',message:'Robin 上游拒绝请求（gRPC 9）'}}}});
  assert.equal(paused.robin.label,'会话清理待确认');assert.match(paused.robin.error,/暂停调度/);assert.match(paused.robin.error,/最近校验.*gRPC 9/);
  const native={id:'a_synthetic',name:'Native',native:{status:'ready',enabled:false}};const actions=createAccountActions({account:native,onOpen(){},onError(){}});actions.add('Login',()=>{},{backend:'agy',kind:'login'});const panel=actions.panel(accountBackendStates(native),()=>{});assert.equal(descendants(panel).filter(n=>n.tagName==='section').length,1);assert.equal(accountBackendStates(native).agy.label,'已停用');
+ }finally{restore();}
+});
+
+test('Robin presents the latest RPC failure without treating gRPC 9 as lost authentication',()=>{
+ const restore=dom();try{
+  const robin={...account,google:{enabled:true,grants:{robin:'verified'},backend_enabled:{robin:true},verification:{robin:{state:'failed',checked_at:'2026-12-11T02:00:00Z',message:'Old verification'}},robin_error:{checked_at:'2026-12-11T03:00:00Z',code:'backend_rpc_failed',message:'Latest error',diagnostic:{phase:'generation',rpc:'ProcessQuery',grpc_status:9,reason:null}}}};
+  const statuses=accountBackendStates(robin);assert.equal(statuses.robin.label,'最近调用失败');assert.equal(statuses.robin.loginRequired,false);
+  const actions=createAccountActions({account:robin,onOpen(){},onError(){}});actions.add('Verify',()=>{},{backend:'robin',kind:'verify'});
+  const contents=descendants(actions.panel(statuses,()=>{})).map(n=>n.textContent);
+  assert.ok(contents.includes('生成 · ProcessQuery · gRPC 9'));assert.ok(contents.includes('Latest error'));assert.ok(!contents.includes('Old verification'));
  }finally{restore();}
 });

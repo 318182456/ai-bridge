@@ -3,6 +3,7 @@ import {GoogleAccounts} from "./google-store.mjs";
 import {randomUUID} from "node:crypto";
 import {join} from "node:path";
 import {RobinRPC} from "./robin-rpc.mjs";
+import {robinError} from "./robin-errors.mjs";
 import {message,decodeModes,queryFrames,decodeAnswer} from "./robin-wire.mjs";
 import {prepareChat,toolMessage} from "../chat.mjs";
 import {AppError,object} from "../common.mjs";
@@ -18,12 +19,30 @@ export class Robin {
  async accountIdentity(id){const a=await this.registry.get(id);return{id:a.id,name:a.name||a.email};}
  async recordUsage(id,success,tokens){await this.registry.recordUsage(id,"robin",success,tokens);}
  async accounts(){return(await this.registry.list()).map(a=>({...a,state:a.grants?.robin==="verified"?"ready":a.grants?.robin||"not_authorized"}));}
- async save(accounts){for(const account of accounts){const current=await this.registry.get(account.id);current.enabled=account.enabled;if(account.state==="needs_conversation_cleanup")current.grants.robin="needs_conversation_cleanup";await this.registry.put(current);}}
+ async saveOutcome(id,{isolate,failure,remember}){
+  const current=await this.registry.get(id);
+  if(isolate){current.enabled=false;current.grants.robin="needs_conversation_cleanup";}
+  if(remember&&failure?.robinDiagnostic&&(![404,499].includes(failure.status)||isolate)){
+   current.robin_error={checked_at:new Date().toISOString(),code:failure.code,message:failure.message,diagnostic:failure.robinDiagnostic};
+  }else if(remember&&!failure&&current.robin_error&&current.grants.robin!=="needs_conversation_cleanup"){
+   delete current.robin_error;
+  }else if(!isolate)return;
+  await this.registry.put(current);
+ }
  async verify(account,signal){const models=await this.modes(account,signal),model=models.find(m=>/flash/i.test(m.id))||models[0];if(!model)throw new AppError(503,"Robin 没有可验证模型");const result=await this.execute("/v1/chat/completions",{json:{model:model.id,messages:[{role:"user",content:"Reply with OK only."}]},signal,verificationAccount:account});const response=await result.response.json();if(!response.choices?.[0]?.message?.content)throw new AppError(502,"Robin 生成校验未返回正文");account.robin_models=models;account.grants.robin="verified";await this.registry.put(account);}
  async selectAccount(input){const all=(await this.accounts()).filter(a=>backendEnabled(a,"robin")&&["verified","authenticated"].includes(a.grants?.robin)&&(!input.account_id||input.account_id===a.id));const base=input.model.replace(/-(?:low|medium|high)$/,"");const accounts=all.filter(a=>!a.robin_models?.length||(a.robin_models||[]).some(m=>m.id===input.model||m.id===base));if(!accounts.length)throw new AppError(503,"没有支持此模型的已验证 Robin 账号","no_eligible_account");return accounts[input.account_id?0:this.cursor++%accounts.length].id;}
  async open(path,options){return this.execute(path,options);}
- async token(account){if(!this.tokenProvider)throw new AppError(401,"请完成 Google / Robin 授权","backend_auth_required");return this.tokenProvider(account.id);}
- async modes(account,signal){const cache=this.cache.get(account.id);if(cache&&Date.now()-cache.at<300000)return cache.models;const token=await this.token(account);let models=[];for await(const frame of this.rpc.call("GetUserStatus",[{data:message([[1,message([[4,2]])]])}],{token,signal}))models.push(...decodeModes(frame));if(!models.length)throw new AppError(503,"Robin 未返回账号实时模型目录","backend_models_failed");this.cache.set(account.id,{at:Date.now(),models});account.robin_models=models;account.catalog_updated_at={...account.catalog_updated_at,robin:new Date().toISOString()};await this.registry.put(account);return models;}
+ async token(account){
+  try{
+   if(!this.tokenProvider)throw new AppError(401,"请完成 Google / Robin 授权","backend_auth_required");
+   return await this.tokenProvider(account.id);
+  }catch(error){throw robinError(error,"authorization");}
+ }
+ async modes(account,signal){const cache=this.cache.get(account.id);if(cache&&Date.now()-cache.at<300000)return cache.models;const token=await this.token(account);let models=[];
+  try{
+   for await(const frame of this.rpc.call("GetUserStatus",[{data:message([[1,message([[4,2]])]])}],{token,signal}))models.push(...decodeModes(frame));
+   if(!models.length)throw new AppError(503,"Robin 未返回账号实时模型目录","backend_models_failed");
+  }catch(error){throw robinError(error,"catalog");}this.cache.set(account.id,{at:Date.now(),models});account.robin_models=models;account.catalog_updated_at={...account.catalog_updated_at,robin:new Date().toISOString()};await this.registry.put(account);return models;}
  async execute(path,{signal,json:input,verificationAccount}={}){
   const accounts=verificationAccount?[verificationAccount]:(await this.accounts()).filter(a=>backendEnabled(a,"robin")&&["verified","authenticated"].includes(a.grants?.robin));if(!accounts.length)throw new AppError(401,"请先完成 Google / Robin 授权","backend_auth_required");
   if(path==="/v1/models"){const all=new Map();for(const account of accounts)for(const m of await this.modes(account,signal))all.set(m.id,{id:m.id,object:"model",owned_by:"robin"});return{response:Response.json({object:"list",data:[...all.values()]}),release:()=>{}};}
@@ -36,9 +55,10 @@ export class Robin {
   if (effort === "none") parsed.ignoredParameters.push("reasoning_effort");
   const account=input.account_id?accounts.find(a=>a.id===input.account_id):accounts[this.cursor++%accounts.length];if(!account)throw new AppError(404,"指定 Robin 账号不可用","no_eligible_account");
   const owner=Symbol();this.active++;
-  let conversation="",cleaned=false,submitted=false;
+  let conversation="",cleaned=false,submitted=false,phase="catalog",failure;
   try{
    const models=await this.modes(account,signal),base=input.model.replace(/-(?:low|medium|high)$/,""),model=models.find(m=>m.id===input.model||m.id===base);if(!model)throw new AppError(404,"Robin 账号不支持此模型","model_not_found");
+   phase="generation";
    const token=await this.token(account),shards=new Map();let confirmed=false;submitted=true;
    for await(const frame of this.rpc.call("ProcessQuery",queryFrames(parsed.prompt,model.mode,robinThinking.get(effort)),{token,signal,bidi:true})){
     const answer=decodeAnswer(frame);if(answer.conversation){if(this.conversations.has(answer.conversation)&&this.conversations.get(answer.conversation)!==owner)throw new AppError(502,"Robin 返回了另一请求正在使用的会话","backend_isolation_failed");if(conversation&&conversation!==answer.conversation)throw new AppError(502,"Robin 在生成中切换了会话","backend_isolation_failed");conversation=answer.conversation;this.conversations.set(conversation,owner);}
@@ -50,6 +70,7 @@ export class Robin {
    const text=[...shards.values()].join("");if(!text.trim())throw new AppError(502,"Robin 返回空响应","backend_response_empty");
    const assistant=toolMessage({response:text},parsed.tooling,"Robin");const payload={id:"chatcmpl-"+randomUUID(),object:"chat.completion",created:Math.floor(Date.now()/1000),model:input.model,choices:[{index:0,message:assistant,finish_reason:assistant.tool_calls?.length?"tool_calls":"stop"}],ai_bridge:{backend:"robin",account_id:account.id,completion_confirmed:confirmed,usage_source:"not_reported",ignored_parameters:parsed.ignoredParameters,tool_mode:parsed.tooling?"prompt-emulated":null}};
    if(!conversation)throw new AppError(502,"Robin 缺少会话标识，无法确认上下文隔离","backend_isolation_failed");
+   phase="cleanup";
    for await(const _ of this.rpc.call("DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],{token})){}cleaned=true;
    if(!verificationAccount&&account.grants?.robin==="authenticated"){account.grants.robin="verified";account.state="ready";account.checked_at=new Date().toISOString();await this.registry.put(account);}
    if(input.stream){
@@ -60,9 +81,21 @@ export class Robin {
     return{response:new Response("data: "+JSON.stringify(chunk)+"\n\ndata: "+JSON.stringify(finish)+"\n\ndata: [DONE]\n\n",{headers:{"content-type":"text/event-stream","x-stream-mode":"buffered"}}),release:()=>{}};
    }
    return{response:Response.json(payload),release:()=>{}};
+  }catch(error){
+   failure=robinError(error,phase);
+   throw failure;
   }finally{
-   if(conversation&&!cleaned){try{const token=await this.token(account);for await(const _ of this.rpc.call("DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],{token})){}cleaned=true;}catch{}}
-   try{if(submitted&&!cleaned){account.enabled=false;account.state="needs_conversation_cleanup";await this.save([account]);}}finally{if(this.conversations.get(conversation)===owner)this.conversations.delete(conversation);this.active--;}
+   try{
+    if(conversation&&!cleaned){try{const token=await this.token(account);for await(const _ of this.rpc.call("DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],{token})){}cleaned=true;}catch{}}
+    const isolate=submitted&&!cleaned;
+    if(isolate||!verificationAccount){
+     try{await this.saveOutcome(account.id,{isolate,failure,remember:!verificationAccount});}
+     catch(error){
+      if(isolate)throw error;
+      this.logger?.warn?.("robin.diagnostic_save_failed",{account_id:account.id});
+     }
+    }
+   }finally{if(this.conversations.get(conversation)===owner)this.conversations.delete(conversation);this.active--;}
   }
  }
  async close(){this.rpc.close();}

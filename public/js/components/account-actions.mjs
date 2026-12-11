@@ -1,6 +1,20 @@
-import {el} from '../core.mjs';
+import {el,fmtDate} from '../core.mjs';
 import {googleBackendEnabled} from './account-directory.mjs';
 const backendNames={aist:'AI Studio',robin:'Robin',agy:'Antigravity CLI'};
+const robinPhaseNames={authorization:'授权 / 访问令牌',catalog:'读取模型目录',generation:'生成',cleanup:'清理会话'};
+const reauthCodes=new Set(['backend_auth_required','google_auth_invalid_grant','google_auth_bad_authentication','google_auth_needs_browser','google_auth_captcha','google_auth_terms_required']);
+export function appendRobinDiagnostic(container,failure){
+ const diagnostic=failure?.diagnostic;
+ if(!diagnostic)return;
+ const stage=robinPhaseNames[diagnostic.phase];
+ const summary=[stage,diagnostic.rpc,Number.isInteger(diagnostic.grpc_status)?'gRPC '+diagnostic.grpc_status:null].filter(Boolean).join(' · ');
+ const details=el('div','','robin-diagnostic');
+ if(summary)details.append(el('strong',summary));
+ if(diagnostic.reason)details.append(el('p',diagnostic.reason));
+ else if(diagnostic.grpc_status===9)details.append(el('p','上游返回前置条件未满足，暂无可确认的具体原因。'));
+ if(failure.checked_at)details.append(el('small',fmtDate(failure.checked_at)));
+ container.append(details);
+}
 // ASVS 1.2.1: account names and upstream messages are text, never HTML.
 export function createAccountActions({account,onOpen,onError,locked=false}){
  const groups=new Map(['aist','robin','agy','account'].map(id=>[id,[]]));
@@ -16,19 +30,26 @@ export function createAccountActions({account,onOpen,onError,locked=false}){
  }
  function panel(statuses,onClose){
   const cell=el('td','','detail-cell account-management-cell');cell.colSpan=7;
-  const heading=el('div','','backend-manager-heading'),intro=el('div'),close=el('button','收起','secondary small');intro.append(el('strong','后端管理'),el('p','登录与启停在对应后端内操作；账号名称和记录在“账号操作”中管理。','muted'));close.type='button';close.onclick=onClose;heading.append(intro,close);
-  const grid=el('div','','backend-manager-grid');
-  for(const id of ['aist','robin','agy']){
+  const heading=el('div','','backend-manager-heading'),close=el('button','收起','secondary small');close.type='button';close.onclick=onClose;heading.append(el('strong','后端管理'),close);
+  const scroll=el('div','','backend-manager-scroll'),others=el('details','','backend-other-actions'),grid=el('div','','backend-manager-grid');
+  others.append(el('summary','其他后端'),grid);
+  const primary=groups.get('robin').length?'robin':'agy';
+  for(const id of ['robin','aist','agy']){
    const actions=groups.get(id);if(!actions.length)continue;
    const state=statuses[id],card=el('section','','backend-account-card'),head=el('div','','backend-card-heading');card.setAttribute('aria-label',backendNames[id]+' 管理');
    head.append(el('h3',backendNames[id]),el('span',state.label,'backend-state '+state.tone));card.append(head);
-   card.append(el('p',id==='agy'?'官方 CLI 独立登录，可查询账号额度。':'本机浏览器登录，同步此后端的凭据。','backend-card-caption'));
-   const controls=el('div','','backend-card-controls');for(const action of actions.filter(a=>!a.danger)){if(action.kind==='login')action.button.classList.add('backend-login-action');controls.append(action.button);}card.append(controls);
-   if(state.error){const details=el('details','','backend-error-details');details.append(el('summary','查看错误详情'),el('p',state.error,'status-error'));card.append(details);}
+   if(state.error){card.append(el('p',state.error,'backend-error-message status-error'));if(id==='robin')appendRobinDiagnostic(card,state.failure);}
+   const controls=el('div','','backend-card-controls');
+   const mainKind=state.loginRequired?'login':'verify';
+   const available=actions.filter(action=>!action.danger),main=available.find(action=>action.kind===mainKind)||available[0];
+   if(main&&id===primary){main.button.className='small';controls.append(main.button);}
+   for(const action of available)if(action!==main||id!==primary)controls.append(action.button);
+   card.append(controls);
    const dangerous=actions.filter(a=>a.danger);if(dangerous.length){const danger=el('details','','backend-danger-actions');danger.append(el('summary','删除授权'));danger.append(el('small','移除登录资料；账号与历史用量保留。'));for(const action of dangerous)danger.append(action.button);card.append(danger);}
-   grid.append(card);
+   (id===primary?scroll:grid).append(card);
   }
-  const scroll=el('div','','backend-manager-scroll');scroll.append(grid);cell.append(heading,scroll);return cell;
+  if(grid.children.length)scroll.append(others);
+  cell.append(heading,scroll);return cell;
  }
  return{add,row,panel};
 }
@@ -36,13 +57,23 @@ export function accountBackendStates(account){
  const result={};
  const native=account.native;
  result.agy=!native?{label:'未关联',tone:'muted'}:{label:({not_logged_in:'未登录',ready:native.enabled?'已启用':'已停用',account_suspended:'账号已停用',login_required:'需重新登录',generation_unverified:'待校验'})[native.status]||'待处理',tone:native.enabled&&native.status==='ready'?'status-ready':'muted'};
- for(const id of ['aist','robin']){const g=account.google,grant=g?.grants?.[id]||'not_authorized',enabled=googleBackendEnabled(g,id),error=g?.verification?.[id]?.state==='failed'?g.verification[id].message:null;
+ for(const id of ['aist','robin']){const g=account.google,grant=g?.grants?.[id]||'not_authorized',enabled=googleBackendEnabled(g,id),verification=g?.verification?.[id];
+  const verificationError=verification?.state==='failed'?verification:null,runtime=id==='robin'?g?.robin_error:null;
+  const failure=runtime&&(!verificationError||Date.parse(runtime.checked_at)>=Date.parse(verificationError.checked_at))?runtime:verificationError;
+  const error=failure?.message||null;
+  const needsLogin=reauthCodes.has(failure?.code)||failure?.diagnostic?.grpc_status===16;
   if(id==='robin'&&grant==='needs_conversation_cleanup'){
-   const detail=error?'最近校验：'+error+' ':'';
-   result[id]={label:'会话清理待确认',tone:'status-error',error:'上次请求未确认 Robin 会话已清理，已暂停调度。'+detail+'请更新 Robin 凭据并完成校验。'};
+   const detail=error?(failure===runtime?'最近请求：':'最近校验：')+error+'。':'';
+   result[id]={label:'会话清理待确认',tone:'status-error',loginRequired:true,error:'已暂停调度。'+detail+'请更新 Robin 凭据并完成校验。',failure};
    continue;
   }
-  result[id]={label:grant==='not_authorized'?'未登录':!enabled?'已停用':error?'校验失败':({verified:'已启用',synced:'已同步 · 待校验',authenticated:'已授权 · 待校验',needs_attention:'需处理'})[grant]||'需处理',tone:enabled&&error?'status-error':enabled&&grant==='verified'?'status-ready':'muted',error:enabled?error:null};
+  if(id==='robin'&&grant==='needs_attention'){
+   result[id]={label:needsLogin?'需重新登录':'需处理',tone:'status-error',loginRequired:!failure||needsLogin,error:error||'请检查 Robin 凭据并重新校验。',failure};
+   continue;
+  }
+  const showFailure=!!error&&(enabled||(id==='robin'&&failure===verificationError));
+  const label=showFailure?(needsLogin?'需重新登录':failure===runtime?'最近调用失败':'校验失败'):grant==='not_authorized'?'未登录':!enabled?'已停用':({verified:'已启用',synced:'已同步 · 待校验',authenticated:'已授权 · 待校验',needs_attention:'需处理'})[grant]||'需处理';
+  result[id]={label,tone:showFailure?'status-error':enabled&&grant==='verified'?'status-ready':'muted',error:showFailure?error:null,loginRequired:grant==='not_authorized'||(showFailure&&needsLogin),failure:showFailure?failure:null};
  }
  return result;
 }

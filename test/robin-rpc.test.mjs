@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {Duplex} from 'node:stream';
+import {AppError} from '../src/common.mjs';
 import {Robin} from '../src/backends/robin.mjs';
 import {RobinRPC} from '../src/backends/robin-rpc.mjs';
 import {first, message} from '../src/backends/robin-wire.mjs';
@@ -84,4 +86,88 @@ test('Robin shutdown disposes a TLS socket which completes after cancellation',a
  const rpc=new RobinRPC({connect:()=>{opened++;},connectTLS:()=>new Promise(resolve=>{finish=resolve;entered();})});
  const work=rpc.sessionFor();await ready;rpc.close();finish({destroy(){destroyed++;}});
  await assert.rejects(work);assert.equal(destroyed,1);assert.equal(opened,0);assert.equal(rpc.session,null);
+});
+
+
+function fixtureRpc({event = "trailers", headers, cleanupTimeout = 5000}) {
+ const rpc = new RobinRPC({timeout: 1000, cleanupTimeout});
+ rpc.sessionFor=async()=>({
+  request(){
+   const stream=new Duplex({
+    read(){},
+    write(_chunk,_encoding,callback){callback();},
+   });
+   stream.close=()=>stream.push(null);
+   setImmediate(()=>{
+    stream.emit("response",event==="response"?{":status":200,...headers}:{":status":200});
+    if(event==="trailers")stream.emit("trailers",headers);
+    if(headers)stream.push(null);
+   });
+   return stream;
+  },
+ });
+ return rpc;
+}
+
+async function collectRpc(rpc,method) {
+ for await (const _ of rpc.call(method,[],{token:"synthetic-token"})) {}
+}
+
+test("Robin records only safe fixed gRPC causes from headers or trailers", async t => {
+ const unsafe="Private prompt details for synthetic@example.invalid";
+ const examples=[
+  ["GetUserStatus","response","Please accept the Terms of Service. "+unsafe,"catalog","上游提示需要确认服务条款"],
+  ["ProcessQuery","trailers",unsafe,"generation",null],
+  ["DeleteConversation","trailers","Account not eligible for this model. "+unsafe,"cleanup","上游提示账号不符合该模型的使用条件"],
+ ];
+ for(const [method,event,message,phase,reason] of examples){
+  const rpc=fixtureRpc({event,headers:{"grpc-status":"9","grpc-message":encodeURIComponent(message)}});
+  t.after(()=>rpc.close());
+  await assert.rejects(collectRpc(rpc,method),error=>{
+   assert.equal(error.status,502);
+   assert.equal(error.code,"backend_rpc_failed");
+   assert.deepEqual(error.robinDiagnostic,{phase,rpc:method,grpc_status:9,reason});
+   assert.doesNotMatch(error.message+JSON.stringify(error.robinDiagnostic),/synthetic@example|Private prompt/);
+   return true;
+  });
+ }
+ const malformed=fixtureRpc({headers:{"grpc-status":"malformed-status"}});
+ t.after(()=>malformed.close());
+ await assert.rejects(collectRpc(malformed,"DeleteConversation"),error=>
+  error.code==="backend_rpc_failed"&&error.robinDiagnostic.grpc_status===null);
+});
+
+test("Robin has an independent deadline for conversation cleanup", async t => {
+ const rpc=fixtureRpc({event:"response",cleanupTimeout:20});
+ const keepAlive=setTimeout(()=>{},500);
+ t.after(()=>{clearTimeout(keepAlive);rpc.close();});
+ await assert.rejects(collectRpc(rpc,"DeleteConversation"),error=>{
+  assert.equal(error.status,504);
+  assert.equal(error.code,"backend_timeout");
+  assert.equal(error.robinDiagnostic.phase,"cleanup");
+  return true;
+ });
+});
+
+test("Robin retains a runtime cleanup error with the existing account isolation", async () => {
+ const account={id:"runtime-fixture",enabled:true,backend_enabled:{aist:true,robin:true},grants:{aist:"verified",robin:"verified"}};
+ const registry={list:async()=>[structuredClone(account)],get:async()=>account,put:async()=>{}};
+ const models=[{id:"gemini-auto",mode:"synthetic-mode"}];
+ const shard=message([[1,"answer"],[7,"OK"]]);
+ const answer=message([[1003,message([[1,message([[1,shard],[2,message([[1,"current-conversation"]])]])]])]]);
+ let deletionCalls=0;
+ const robin=new Robin({dataDir:"synthetic",accounts:registry,tokenProvider:async()=>"synthetic-token",
+  rpc:{async *call(method){
+   if(method==="ProcessQuery")yield answer;
+   else{deletionCalls++;throw new AppError(504,"Robin 请求超时","backend_timeout");}
+  }},
+ });
+ robin.cache.set(account.id,{at:Date.now(),models});
+ await assert.rejects(robin.execute("/v1/chat/completions",{json:{model:"gemini-auto",messages:[{role:"user",content:"OK"}]}}),
+  {code:"backend_timeout"});
+ assert.equal(deletionCalls,2);
+ assert.equal(account.grants.robin,"needs_conversation_cleanup");
+ assert.equal(account.backend_enabled.aist,true);
+ assert.equal(account.robin_error.diagnostic.rpc,"DeleteConversation");
+ assert.equal(account.robin_error.code,"backend_timeout");
 });

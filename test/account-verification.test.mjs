@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {verifyGoogleAccount} from '../src/backends/account-verification.mjs';import {syncBrowserCredential} from '../src/backends/browser-credential-sync.mjs';import {AppError} from '../src/common.mjs';
+import {robinError} from '../src/backends/robin-errors.mjs';
 const id='g_'+'b'.repeat(24);
 function fixture(){let a={id,email:'synthetic@example.invalid',enabled:false,backend_enabled:{aist:false,robin:true},cookie_revision:'one',models:[{id:'image-test',capabilities:[1]},{id:'gemini-flash-test',capabilities:[1]}],grants:{aist:'synced',robin:'authenticated'}},calls=0;const usage=[],steps=[];const engine={prepareAccount:async account=>account,async *generate(account,input){calls++;assert.equal(account.id,id);assert.equal(input.model,'gemini-flash-test');yield{kind:'text',text:'OK'};yield{kind:'finish'};}};const robin={cache:new Map(),modes:async()=>[{id:'gemini-flash-test'}],execute:async(_path,{verificationAccount})=>{calls++;assert.equal(verificationAccount.id,id);return{response:Response.json({choices:[{message:{content:'OK'}}]}),release(){}};}};return{accounts:{get:async()=>a,put:async next=>{a=structuredClone(next);},recordUsage:async(...args)=>usage.push(args)},backends:{get:b=>b==='aist'?{engine}:robin},engine,steps,usage,get:()=>({a,calls})};}
 for(const backend of ['aist','robin'])test(backend+' verifies only selected account once and preserves independent switches',async()=>{const f=fixture();const r=await verifyGoogleAccount(f,id,backend,undefined,s=>f.steps.push(s));assert.equal(r.verified,true);assert.equal(f.get().calls,1);assert.deepEqual(f.steps,['models','generation']);assert.equal(f.get().a.grants[backend],'verified');assert.deepEqual(f.get().a.backend_enabled,{aist:false,robin:true});assert.equal(f.usage[0][1],backend);});
@@ -47,4 +48,23 @@ test('Robin browser sync keeps a disabled backend off on generation failure or c
   assert.deepEqual(f.get().a.backend_enabled,{aist:false,robin:false});
   assert.equal(f.get().a.enabled,false);
  }
+});
+
+
+test("Robin verification records the failed RPC and clears the prior runtime error after success", async () => {
+ const f=fixture();
+ const robin=f.backends.get("robin");
+ const readModels=robin.modes;
+ robin.modes=async()=>{
+  throw robinError(new AppError(502,"Robin 上游拒绝请求（gRPC 9）","backend_rpc_failed"),"catalog",9);
+ };
+ await assert.rejects(verifyGoogleAccount(f,id,"robin"),{code:"backend_rpc_failed"});
+ assert.equal(f.get().a.verification.robin.state,"failed");
+ assert.deepEqual(f.get().a.verification.robin.diagnostic,{phase:"catalog",rpc:"GetUserStatus",grpc_status:9,reason:null});
+ assert.equal(f.usage.length,0);
+ robin.modes=readModels;
+ f.get().a.robin_error={code:"backend_rpc_failed"};
+ await verifyGoogleAccount(f,id,"robin");
+ assert.equal(f.get().a.verification.robin.state,"verified");
+ assert.equal(f.get().a.robin_error,undefined);
 });

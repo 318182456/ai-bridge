@@ -1,22 +1,55 @@
-import {createAccountActions,accountBackendStates} from '../components/account-actions.mjs';
+import {createAccountActions,accountBackendStates,appendRobinDiagnostic} from '../components/account-actions.mjs';
 import {mountBrowserSync} from "../components/browser-sync.mjs";
 import {accountDirectory,googleBackendAuthorized,googleBackendEnabled} from "../components/account-directory.mjs";
 import {el,number as count,fmtDate,note} from "../core.mjs";
 export function mount(ctx){
   const $=ctx.$,text=el,api=ctx.api,refresh=()=>ctx.refresh();
-  let state=ctx.state,active=true,quotaLoop=false,resumed=false,shared=[];
+  let state=ctx.state,active=true,quotaLoop=false,resumed=false,shared=[],recent=null;
+  const status=ctx.params.get('status');
+  let scope=status?'all':sessionStorage.getItem('aiBridge.accountScope');
   const selected=new Set(),expanded=new Map(),panels=new Map(),loginPanels=new Map(),loginStates=new Map(),timers=new Set();
   const directory=()=>accountDirectory(state.accounts,shared);
   const localPanel=$("browserSyncPanel"),localLogin=mountBrowserSync(ctx,{onChange:refresh,onOpen:id=>{const a=directory().find(a=>a.google?.id===id);if(a){if(localPanel.parentElement===panels.get(a.id))return;feedbackRow(a.id,"本机浏览器登录").append(localPanel);}else{$("addAccountPanel").hidden=false;$("googleAddHost").append(localPanel);}}});
-  function visibleAccounts(){
+  const robinView=()=>scope==='robin';
+  const robinAccount=a=>a.google&&(!googleBackendAuthorized(a.google,'aist')||
+    (!!a.google.grants?.robin&&a.google.grants.robin!=='not_authorized')||!!a.google.usage?.robin?.requests);
+  const columns=()=>robinView()?5:7;
+  const enabled=a=>robinView()?googleBackendEnabled(a.google,'robin'):a.any_enabled;
+  const needsAttention=a=>{
+    const backends=accountBackendStates(a);
+    const googleAttention=id=>{
+      const grant=a.google?.grants?.[id];
+      return ['needs_attention','needs_conversation_cleanup','synced','authenticated'].includes(grant)||!!backends[id].error;
+    };
+    if(robinView())return googleAttention('robin')||!a.google?.grants?.robin||a.google.grants.robin==='not_authorized';
+    return googleAttention('robin')||googleAttention('aist')||
+      (a.native&&a.native.status!=='ready')||(!a.native&&!a.any_enabled&&!['aist','robin'].some(id=>googleBackendAuthorized(a.google,id)));
+  };
+  function visibleAccounts(accounts=directory()){
     const query=$("accountSearch").value.trim().toLowerCase(),status=$("accountStatus").value;
-    return directory().filter(a=>(!query||[a.identity,a.name,a.id,a.google?.id].join(" ").toLowerCase().includes(query))&&
-      (!status||(status==="enabled"?a.any_enabled:status==="disabled"?!a.any_enabled:!a.checked_at||["login_required","account_suspended"].includes(a.status)||Object.values(a.google?.verification||{}).some(v=>v.state==="failed")||Object.values(a.google?.grants||{}).some(grant=>["needs_attention","needs_conversation_cleanup"].includes(grant)))));
+    return accounts.filter(a=>(!robinView()||robinAccount(a))&&(!query||[a.identity,a.name,a.id,a.google?.id].join(" ").toLowerCase().includes(query))&&
+      (!status||(status==="enabled"?enabled(a):status==="disabled"?!enabled(a):needsAttention(a))));
   }
-  function selectionInfo(){$("selectionCount").textContent=selected.size?"已选 "+selected.size+" 个账号":"未选择账号";$("bulkEnable").disabled=$("bulkDisable").disabled=!selected.size;}
+  function selectionInfo(){
+    const candidates=visibleAccounts().filter(a=>a.native),checked=candidates.filter(a=>selected.has(a.id)).length,all=$('accountSelectAll');
+    all.checked=checked>0&&checked===candidates.length;all.indeterminate=checked>0&&!all.checked;all.disabled=!candidates.length;
+    $("selectionCount").textContent=selected.size?"已选 "+selected.size+" 个账号":"未选择账号";
+    $("bulkEnable").disabled=$("bulkDisable").disabled=!selected.size;
+  }
+  function renderScope(accounts){
+    const robin=robinView(),hasNative=accounts.some(a=>a.native),scoped=robin?accounts.filter(robinAccount):accounts;
+    $("allAccounts").setAttribute('aria-pressed',String(!robin));$("robinAccounts").setAttribute('aria-pressed',String(robin));
+    $("accountsTable").classList.toggle('robin-table',robin);
+    $("accountBackendHeading").textContent=robin?'Robin 状态':'后端 / 授权';
+    for(const header of $("accountsTable").querySelectorAll('[data-account-column]'))header.hidden=header.dataset.accountColumn!==scope;
+    for(const id of ['accountBulk','refreshAllQuotas','accountQuotaFooter'])$(id).hidden=robin||!hasNative;
+    $("availableAccounts").textContent=count(scoped.filter(enabled).length);
+    $("attentionAccounts").textContent=count(scoped.filter(needsAttention).length);
+    $("recentAccountCalls").textContent=recent?count(robin?recent.robin:recent.total):'—';
+  }
   function feedbackRow(id,title){
     expanded.set(id,title);loginPanels.delete(id);
-    const cell=text("td","","detail-cell");cell.colSpan=7;cell.append(text("strong",title));panels.set(id,cell);
+    const cell=text("td","","detail-cell");cell.colSpan=columns();cell.append(text("strong",title));panels.set(id,cell);
     renderAccounts();return cell;
   }
   function renderQuota(account){
@@ -52,10 +85,10 @@ export function mount(ctx){
     }finally{const current=state.accounts.find(x=>x.id===id);if(current){current.quota_loading=false;renderQuota(current);}}
   }
   async function ensureQuotas(force=false){
-    if(quotaLoop)return;quotaLoop=true;
+    if(quotaLoop||robinView())return;quotaLoop=true;
     const accounts=state.accounts.filter(a=>a.checked_at&&a.status==="ready"&&(force||a.enabled));let count=0;
     try{for(const a of accounts){
-      if(!active)break;
+      if(!active||robinView())break;
       const stale=!a.quota?.updated_at||Date.now()-Date.parse(a.quota.updated_at)>state.settings.quota_cache_seconds*1000;
       const recentError=a.quota_error?.at&&Date.now()-Date.parse(a.quota_error.at)<30000;
       if(force||(stale&&!recentError)){await refreshQuota(a.id,force);count++;}
@@ -65,22 +98,37 @@ export function mount(ctx){
 function renderAccounts() {
   const rows = $("accountRows");
   rows.replaceChildren();
-  $("accountCount").textContent=visibleAccounts().length+" / "+directory().length;
-  for (const a of visibleAccounts()) {
+   const accounts=directory(),visible=visibleAccounts(accounts),robin=robinView();
+   renderScope(accounts);
+   $("accountCount").textContent=count(visible.length);
+   selectionInfo();
+   for (const a of visible) {
     const row = document.createElement("tr");
-    const identity = text("td", a.identity);
-    if(a.google&&a.name!==a.identity)identity.append(text("small",a.name));
-    identity.append(text("small", a.id),text("small",a.model_count+" 个可调用模型"));
-    const selectCell=text("td"),check=document.createElement("input");
-    check.type="checkbox";check.disabled=!a.native;check.checked=selected.has(a.id);check.setAttribute("aria-label","选择 "+a.name);
-    check.onchange=()=>{check.checked?selected.add(a.id):selected.delete(a.id);selectionInfo();};selectCell.append(check);
-    const quota5=text("td","","quota-cell"),quotaWeek=text("td","","quota-cell");
-    quota5.id="quota5-"+a.id;quotaWeek.id="quotaWeek-"+a.id;
+     const identity = text("td", "", "account-identity");
+     identity.append(text('strong',a.name));
+     if(a.name!==a.identity)identity.append(text("small",a.identity));
+     identity.title=a.id;
+     if(!robin){
+       const selectCell=text('td','','account-select');
+       if(a.native){const check=document.createElement('input');check.type='checkbox';check.checked=selected.has(a.id);check.setAttribute('aria-label','选择 '+a.name);
+         check.onchange=()=>{check.checked?selected.add(a.id):selected.delete(a.id);selectionInfo();};selectCell.append(check);}
+       row.append(selectCell);
+     }
     const statuses=accountBackendStates(a),channels=text("td","","account-backend-status");
-    for(const id of ['aist','robin','agy']){if(!a.google&&id!=='agy')continue;const status=statuses[id],line=text('div','','account-backend-line');line.append(text('span',id==='aist'?'AIST':id==='robin'?'Robin':'agy','backend-short-name'),text('span',status.label,status.tone));channels.append(line);}
-    row.append(selectCell,identity,channels,quota5,quotaWeek,
-      text("td",count(a.requests)+" / "+count(a.successes)+" / "+count(a.failures)));
-    const ops=document.createElement('td');
+     const backendIds=robin?['robin']:['robin','aist','agy'].filter(id=>id==='agy'?a.native:a.google?.grants?.[id]&&a.google.grants[id]!=='not_authorized');
+     for(const id of backendIds){const status=statuses[id],line=text('div','','account-backend-line');if(!robin)line.append(text('span',id==='aist'?'AIST':id==='robin'?'Robin':'agy','backend-short-name'));line.append(text('span',status.label,'backend-state '+status.tone));channels.append(line);}
+     if(!backendIds.length)channels.append(text('span','未授权','muted'));
+     row.append(identity,channels);
+     if(!robin){
+       for(const [prefix,label] of [['quota5-','agy · 5 小时剩余'],['quotaWeek-','agy · 周额度剩余']]){
+         const quota=text('td','','quota-cell');quota.id=prefix+a.id;quota.dataset.label=label;row.append(quota);
+       }
+     }
+     const usage=robin?a.google.usage?.robin:a,calls=text('td','','account-calls');calls.dataset.label='调用次数';
+     calls.append(text('strong',count(usage?.requests??0)),text('small','成功 '+count(usage?.successes??0)+' · 失败 '+count(usage?.failures??0)));
+     row.append(calls);
+     if(robin){const last=text('td',fmtDate(a.google.verification?.robin?.checked_at),'account-checked');last.dataset.label='最近校验';row.append(last);}
+     const ops=text('td','','account-operations');
     const actions=createAccountActions({account:a,locked:["starting","running","submitted","checking"].includes(loginStates.get(a.id)),onError:e=>feedbackRow(a.id,'操作失败').append(text('p',e.message,'status-error')),onOpen:()=>{for(const [id,title]of expanded)if(title==='后端管理'&&id!==a.id)expanded.delete(id);expanded.set(a.id,'后端管理');loginPanels.delete(a.id);renderAccounts();document.getElementById('detail-'+a.id)?.querySelector('button')?.focus();}});
     const button=actions.add;
     button("改名", async () => {
@@ -108,7 +156,15 @@ function renderAccounts() {
     if(a.google){
       button("登录 / 更新凭据",()=>localLogin.begin(a.google.id,"aist"),{backend:"aist",kind:"login"});
       button("登录 / 更新凭据",()=>localLogin.begin(a.google.id,"robin"),{backend:"robin",kind:"login"});
-      for(const [backend,label] of [["aist","AIST"],["robin","Robin"]])button("校验并测试",async()=>{const cell=feedbackRow(a.id,"正在读取 "+label+" 模型目录并进行一次实际测试…");try{const result=await api("/api/backends/"+backend+"/accounts/"+a.google.id+"/verify",{method:"POST",data:{}});await refresh();feedbackRow(a.id,label+" 校验通过").append(text("p",result.model+" · "+result.models+" 个模型，已完成一次实际生成。"));}catch(error){await refresh();feedbackRow(a.id,label+" 校验失败").append(text("p",error.message,"status-error"));}},{backend,kind:"verify"});
+      for(const [backend,label] of [["aist","AIST"],["robin","Robin"]])button("校验并测试",async()=>{
+        feedbackRow(a.id,"正在读取 "+label+" 模型目录并进行一次实际测试…");
+        try{const result=await api("/api/backends/"+backend+"/accounts/"+a.google.id+"/verify",{method:"POST",data:{}});await refresh();feedbackRow(a.id,label+" 校验通过").append(text("p",result.model+" · "+result.models+" 个模型，已完成一次实际生成。"));}
+        catch(error){await refresh();const cell=feedbackRow(a.id,label+" 校验失败");cell.append(text("p",error.message,"status-error"));
+          const updated=directory().find(row=>row.id===a.id);
+          const failure=updated?.google?.verification?.robin;
+          if(backend==='robin'&&failure?.state==='failed'&&failure.code===error.code)appendRobinDiagnostic(cell,failure);
+        }
+      },{backend,kind:"verify"});
 
       for(const id of ["aist","robin"]){const enabled=googleBackendEnabled(a.google,id);const toggle=button(enabled?"停用":"启用",async()=>{await api("/api/backends/aist/accounts/"+a.google.id,{method:"PATCH",data:{backend:id,enabled:!enabled}});expanded.delete(a.id);panels.delete(a.id);await refresh();},{backend:id,kind:"toggle"});if(!googleBackendAuthorized(a.google,id)){toggle.disabled=true;toggle.title="请先完成此后端的凭据同步或授权";}}
       for(const [backend,label]of [["aist","AIST"],["robin","Robin"]])button("删除 "+label+" 授权",async()=>{
@@ -166,20 +222,19 @@ function renderAccounts() {
     const {bar,manage}=actions.row();manage.id='account-action-'+a.id;manage.setAttribute('aria-expanded',String(expanded.get(a.id)==='后端管理'));
     ops.append(bar);
     row.append(ops);
-    const labels=['','账号','后端状态','agy · 5 小时剩余','agy · 周额度剩余','调用次数（总计 / 成功 / 失败）',''];Array.from(row.children).forEach((cell,i)=>cell.dataset.label=labels[i]);
     rows.append(row);
-    renderQuota(a);
+     if(!robin)renderQuota(a);
     if (expanded.has(a.id)) {
       const detail = document.createElement("tr");
       detail.id = "detail-" + a.id;
       detail.className = "nearby";
       const cell = document.createElement("td");
-      cell.colSpan = 7;
+       cell.colSpan = columns();
       if(expanded.get(a.id)==='后端管理'){
-        const manager=actions.panel(statuses,()=>{expanded.delete(a.id);panels.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();});manager.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();expanded.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();}});detail.append(manager);rows.append(detail);continue;
+         const manager=actions.panel(statuses,()=>{expanded.delete(a.id);panels.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();});manager.colSpan=columns();manager.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();expanded.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();}});detail.append(manager);rows.append(detail);continue;
       }
       if (panels.has(a.id)) {
-        detail.append(panels.get(a.id));
+         const panel=panels.get(a.id);panel.colSpan=columns();detail.append(panel);
         rows.append(detail);
         continue;
       }
@@ -188,14 +243,14 @@ function renderAccounts() {
       rows.append(detail);
     }
   }
-  if (!visibleAccounts().length) {
+   if (!visible.length) {
     const row = document.createElement("tr"),
       cell = text(
         "td",
-        directory().length?"没有匹配的账号":"还没有账号，添加后完成官方授权即可使用。",
+       accounts.length?"没有匹配的账号":"还没有账号",
         "empty",
       );
-    cell.colSpan = 7;
+     cell.colSpan = columns();
     row.classList.add("account-empty-row");
     row.append(cell);
     rows.append(row);
@@ -401,7 +456,10 @@ async function showLogin(a,resume=false){
     $("accountName").value="";$("addAccountPanel").hidden=true;await refresh();note("bulkFeedback","已添加 "+a.name+"，点击该行“管理后端”，在 agy 中开始登录。");
   }catch(error){note("accountsFeedback",error.message,true);}};
   $("accountSearch").oninput=renderAccounts;$("accountStatus").onchange=renderAccounts;
-  const status=ctx.params.get("status");if(status==="ready")$("accountStatus").value="enabled";else if(status==="needs_login")$("accountStatus").value=status;
+   if(status==="ready")$("accountStatus").value="enabled";else if(status==="needs_login")$("accountStatus").value=status;
+   for(const [id,value] of [['allAccounts','all'],['robinAccounts','robin']])$(id).onclick=()=>{
+     scope=value;sessionStorage.setItem('aiBridge.accountScope',value);renderAccounts();ensureQuotas();
+   };
   $("accountSelectAll").onchange=()=>{for(const a of visibleAccounts().filter(a=>a.native))$("accountSelectAll").checked?selected.add(a.id):selected.delete(a.id);renderAccounts();selectionInfo();};
   for(const [id,enabled] of [["bulkEnable",true],["bulkDisable",false]])$(id).onclick=async()=>{try{
     const result=await api("/api/accounts/bulk",{method:"POST",data:{ids:[...selected],enabled}});
@@ -409,7 +467,13 @@ async function showLogin(a,resume=false){
   }catch(error){note("bulkFeedback",error.message,true);}};
   $("refreshAllQuotas").onclick=async()=>{$("refreshAllQuotas").disabled=true;await ensureQuotas(true);$("refreshAllQuotas").disabled=false;};
   return {async render(){
-    state=ctx.state;shared=(await api("/api/backends/aist/accounts")).accounts||[];renderAccounts();selectionInfo();$("accountCount").textContent=visibleAccounts().length+" / "+directory().length;
+     state=ctx.state;
+     const [accounts,overview]=await Promise.all([api('/api/backends/aist/accounts'),api('/api/overview').catch(()=>null)]);
+     if(!active)return;
+     shared=accounts.accounts||[];recent=overview?.recent_requests??null;
+     if(!scope)scope=shared.some(a=>a.grants?.robin&&a.grants.robin!=='not_authorized')&&
+       !shared.some(a=>googleBackendEnabled(a,'aist'))&&!state.accounts.some(a=>a.enabled&&a.status==='ready')?'robin':'all';
+     renderAccounts();
     ensureQuotas();
     if(!resumed){resumed=true;localLogin.resume();const id=sessionStorage.getItem("agy.lastLogin"),a=state.accounts.find(x=>x.id===id);
       if(a){const view=await api("/api/accounts/"+id+"/login");if(view.state!=="idle")showLogin(a,true);}

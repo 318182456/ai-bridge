@@ -24,15 +24,16 @@ export async function verifyGoogleAccount({accounts,backends},id,backend,signal,
   }
   const previous=activate?{
    grants:current.grants,state:current.state,checked_at:current.checked_at,verification:current.verification,
-   enabled:current.enabled,backend_enabled:current.backend_enabled,
+   enabled:current.enabled,backend_enabled:current.backend_enabled,robin_error:current.robin_error,
   }:null;
   current.grants={...current.grants,[backend]:'verified'};current.state='ready';current.checked_at=new Date().toISOString();current.verification={...current.verification,[backend]:{state:'verified',model:model.id,checked_at:current.checked_at,duration_ms:Date.now()-started}};
+  if(backend==='robin')delete current.robin_error;
   if(activate)setBackendEnabled(current,'robin',true);
   try{await accounts.put(current);}catch(error){if(previous)Object.assign(current,previous);throw error;}
   await accounts.recordUsage?.(id,backend,true,result.usage?.total_tokens);
   return{verified:true,backend,model:model.id,models:models.length};
  }catch(error){
   if(generationStarted)await accounts.recordUsage?.(id,backend,false);
-  const current=await accounts.get(id);const failure={state:'failed',checked_at:new Date().toISOString(),code:error.code||'verification_failed',message:error instanceof AppError?error.message:'模型测试失败，请检查服务日志',duration_ms:Date.now()-started};current.verification={...current.verification,[backend]:failure};await accounts.put(current);throw error;
+  const current=await accounts.get(id);const failure={state:'failed',checked_at:new Date().toISOString(),code:error.code||'verification_failed',message:error instanceof AppError?error.message:'模型测试失败，请检查服务日志',duration_ms:Date.now()-started};if(backend==='robin'&&error.robinDiagnostic)failure.diagnostic=error.robinDiagnostic;current.verification={...current.verification,[backend]:failure};await accounts.put(current);throw error;
  }
 }

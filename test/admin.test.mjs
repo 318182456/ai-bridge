@@ -107,5 +107,8 @@ test("background task and queue APIs require session/CSRF, retain results and au
 
 test("old duplicate page URLs redirect to the canonical account and task destinations",()=>fixture(async({call})=>{
  for(const [path,target]of [["backends","/panel/accounts"],["queue","/panel/tasks?view=queue"]]){const response=await call("/panel/"+path,{redirect:"manual"});assert.equal(response.status,303);assert.equal(response.headers.get("location"),target);}
- const html=await(await call("/panel/accounts")).text();assert.equal((html.match(/class="nav-link/g)||[]).length,8);assert.ok(!html.includes('href="/panel/backends"'));assert.equal((html.match(/id="accountRows"/g)||[]).length,1);assert.ok(!html.includes('id="aistAccountRows"'));
+ const html=await(await call("/panel/accounts")).text();assert.equal((html.match(/class="nav-link/g)||[]).length,4);assert.ok(!html.includes('href="/panel/backends"'));assert.equal((html.match(/id="accountRows"/g)||[]).length,1);assert.ok(!html.includes('id="aistAccountRows"'));
+ assert.equal((await call('/',{redirect:'manual'})).headers.get('location'),'/panel/accounts');
+ const tasks=await(await call('/panel/tasks?view=queue')).text();assert.match(tasks,/class="workspace-links"[^>]*>.*href="\/panel\/records".*href="\/panel\/tasks" aria-current="page"/);
+ const access=await(await call('/panel/access')).text();assert.match(access,/class="workspace-links"[^>]*>.*href="\/panel\/keys".*href="\/panel\/models"/);
 }));

@@ -6,7 +6,7 @@ const ctx={state:null,api,$,el,note,params:new URLSearchParams(location.search),
 }};
 function updateRuntime(data){
   const queue=data.queue;if(queue){$("runtimeBadge").textContent=(queue.running?"执行 "+queue.running+" · 排队 "+queue.waiting:"运行正常 · 空闲")+(data.sessions?.resident?" · 会话 "+data.sessions.resident:"");$("runtimeBadge").classList.toggle("busy",!!queue.running);}
-  const version=data.version||ctx.state?.version;if(version){$("versionBadge").textContent="v"+version;$("sidebarVersion").textContent="v"+version;}
+  const version=data.version||ctx.state?.version;if(version)$("sidebarVersion").textContent="v"+version;
 }
 async function showWorkspace(){
   $("login").hidden=true;$("workspace").hidden=false;$("refresh").hidden=false;$("logout").hidden=false;$("runtimeBadge").hidden=false;

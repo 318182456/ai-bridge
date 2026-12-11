@@ -39,7 +39,7 @@ async function render(){
   metric("累计报告 Token",totals.reports?number(totals.tokens):"未报告","不估算未报告部分","/panel/records")
  );
  chart(data.days);
- ranking($("accountRanking"),data.ranking,{label:x=>x.name,value:x=>x.tokens,href:x=>"/panel/records?account="+encodeURIComponent(x.id),detail:x=>number(x.requests)+" 次请求"});
+ ranking($("accountRanking"),data.ranking,{label:x=>x.name,value:x=>x.requests,href:x=>"/panel/records?account="+encodeURIComponent(x.id)});
  ranking($("modelRanking"),data.models,{label:x=>x.model,value:x=>x.count,href:x=>"/panel/records?model="+encodeURIComponent(x.model),detail:x=>number(x.tokens)+" 报告 Token"});
  const info=$("overviewRuntime");info.replaceChildren();
  for(const [label,value]of [["运行版本","v"+runtime.version],["任务队列",runtime.queue.running+" 执行 / "+runtime.queue.waiting+" 排队"],["最大并发",runtime.queue.concurrency],["网关内存",bytes(runtime.memory.gateway_rss)],["CLI 内存",bytes(runtime.memory.cli_rss)],["保留记录",number(data.retained.total)+" 条"]]){
