@@ -1,7 +1,8 @@
 import {AppError} from '../common.mjs';
 import {StudioChat,toStudioRequest} from './aist-protocol.mjs';
+import {setBackendEnabled} from './account-state.mjs';
 // ASVS V8.3 / V16.5: selected account only, exactly one generation, credentials and response text never logged.
-export async function verifyGoogleAccount({accounts,backends},id,backend,signal,progress=()=>{}){
+export async function verifyGoogleAccount({accounts,backends},id,backend,signal,progress=()=>{},{enableRobinAfterSync=false}={}){
  if(!['aist','robin'].includes(backend))throw new AppError(400,'校验后端无效');
  signal=AbortSignal.any([signal,AbortSignal.timeout(120000)].filter(Boolean));
  let account=await accounts.get(id);const started=Date.now();let generationStarted=false;
@@ -15,7 +16,19 @@ export async function verifyGoogleAccount({accounts,backends},id,backend,signal,
   if(backend==='aist'){const chat=new StudioChat(model.id,[]),request=toStudioRequest(input);for await(const event of backends.get('aist').engine.generate(account,request,signal))chat.accept(event);result=chat.finish();}
   else{const opened=await backends.get('robin').execute('/v1/chat/completions',{json:input,signal,verificationAccount:account});try{result=await opened.response.json();}finally{await opened.release?.();}}
   if(!result.choices?.[0]?.message?.content?.trim())throw new AppError(502,'模型测试未返回有效正文','verification_failed');
-  const current=await accounts.get(id);current.grants={...current.grants,[backend]:'verified'};current.state='ready';current.checked_at=new Date().toISOString();current.verification={...current.verification,[backend]:{state:'verified',model:model.id,checked_at:current.checked_at,duration_ms:Date.now()-started}};await accounts.put(current);
+  const current=await accounts.get(id);
+  const activate=backend==='robin'&&enableRobinAfterSync;
+  if(activate&&signal.aborted){
+   if(signal.reason?.name==='TimeoutError')throw new AppError(504,'账号校验超时','backend_timeout');
+   throw new AppError(499,'同步已取消','cancelled');
+  }
+  const previous=activate?{
+   grants:current.grants,state:current.state,checked_at:current.checked_at,verification:current.verification,
+   enabled:current.enabled,backend_enabled:current.backend_enabled,
+  }:null;
+  current.grants={...current.grants,[backend]:'verified'};current.state='ready';current.checked_at=new Date().toISOString();current.verification={...current.verification,[backend]:{state:'verified',model:model.id,checked_at:current.checked_at,duration_ms:Date.now()-started}};
+  if(activate)setBackendEnabled(current,'robin',true);
+  try{await accounts.put(current);}catch(error){if(previous)Object.assign(current,previous);throw error;}
   await accounts.recordUsage?.(id,backend,true,result.usage?.total_tokens);
   return{verified:true,backend,model:model.id,models:models.length};
  }catch(error){

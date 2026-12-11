@@ -23,6 +23,8 @@ test('repeated activation does not replay mutations, failures stay with the owni
 });
 test('short status preserves disabled/error semantics and native-only rows have no invented Google controls',()=>{
  const restore=dom();try{const status=accountBackendStates(account);assert.equal(status.aist.label,'校验失败');assert.equal(status.aist.error,'Synthetic upstream error');assert.equal(status.robin.label,'已停用');assert.equal(status.robin.error,null);assert.equal(status.agy.label,'未关联');
+ const paused=accountBackendStates({google:{enabled:true,backend_enabled:{robin:true},grants:{robin:'needs_conversation_cleanup'},verification:{robin:{state:'failed',message:'Robin 上游拒绝请求（gRPC 9）'}}}});
+ assert.equal(paused.robin.label,'会话清理待确认');assert.match(paused.robin.error,/暂停调度/);assert.match(paused.robin.error,/最近校验.*gRPC 9/);
  const native={id:'a_synthetic',name:'Native',native:{status:'ready',enabled:false}};const actions=createAccountActions({account:native,onOpen(){},onError(){}});actions.add('Login',()=>{},{backend:'agy',kind:'login'});const panel=actions.panel(accountBackendStates(native),()=>{});assert.equal(descendants(panel).filter(n=>n.tagName==='section').length,1);assert.equal(accountBackendStates(native).agy.label,'已停用');
  }finally{restore();}
 });

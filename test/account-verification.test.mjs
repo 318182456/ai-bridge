@@ -4,3 +4,47 @@ function fixture(){let a={id,email:'synthetic@example.invalid',enabled:false,bac
 for(const backend of ['aist','robin'])test(backend+' verifies only selected account once and preserves independent switches',async()=>{const f=fixture();const r=await verifyGoogleAccount(f,id,backend,undefined,s=>f.steps.push(s));assert.equal(r.verified,true);assert.equal(f.get().calls,1);assert.deepEqual(f.steps,['models','generation']);assert.equal(f.get().a.grants[backend],'verified');assert.deepEqual(f.get().a.backend_enabled,{aist:false,robin:true});assert.equal(f.usage[0][1],backend);});
 test('failed generation retains credentials and catalog, records a specific failure and never retries',async()=>{const f=fixture();f.engine.generate=async function*(){throw new AppError(403,'synthetic permission denied','fixture_denied');};await assert.rejects(verifyGoogleAccount(f,id,'aist'),{code:'fixture_denied'});assert.equal(f.get().a.cookie_revision,'one');assert.equal(f.get().a.models.length,2);assert.equal(f.get().a.grants.aist,'synced');assert.equal(f.get().a.verification.aist.state,'failed');assert.equal(f.usage[0][2],false);});
 test('sync saves private credentials before validation and does not roll them back on a model rejection',async()=>{let account,stored={};const accounts={get:async()=>{if(!account)throw new AppError(404,'missing');return account;},put:async v=>{account=structuredClone(v);}};let checked=0;const grants={read:async()=>stored,save:async(_id,v)=>{stored=structuredClone(v);}};await assert.rejects(syncBrowserCredential({accounts,grants,verify:async()=>{checked++;assert.equal(stored.aist.cookies.length,2);throw new AppError(403,'denied','fixture_denied');}},{account_id:id,expected_email:'synthetic@example.invalid',target:'aist',authuser:0,cookies:[{name:'SID',value:'synthetic',domain:'.google.com'},{name:'SAPISID',value:'synthetic',domain:'.google.com'}]}),{code:'fixture_denied'});assert.equal(checked,1);assert.ok(stored.aist.revision);assert.equal(account.grants.aist,'synced');});
+
+test('Robin browser sync enables after verification and preserves the other backend', async () => {
+ const f=fixture();
+ const old=f.get().a;
+ old.enabled=true;
+ old.backend_enabled={aist:true,robin:false};
+ old.grants={aist:'verified',robin:'needs_conversation_cleanup'};
+ const grants={read:async()=>({}),bindRobin:async()=>{}};
+ const verify=(id,backend,signal,step)=>{
+  assert.deepEqual(f.get().a.backend_enabled,{aist:true,robin:false});
+  return verifyGoogleAccount(f,id,backend,signal,step,{enableRobinAfterSync:true});
+ };
+ const synced=await syncBrowserCredential({...f,grants,verify},{account_id:id,expected_email:old.email,target:'robin',oauth_token:'synthetic'});
+ assert.equal(synced.verified,true);
+ assert.deepEqual(f.get().a.backend_enabled,{aist:true,robin:true});
+ assert.equal(f.get().a.grants.robin,'verified');
+});
+
+test('Robin browser sync keeps a disabled backend off on generation failure or cancellation', async () => {
+ for(const cancel of [false,true]){
+  const f=fixture();
+  const old=f.get().a;
+  old.backend_enabled={aist:false,robin:false};
+  const controller=new AbortController();
+  const verify=(id,backend,signal,step)=>verifyGoogleAccount(f,id,backend,signal,step,{enableRobinAfterSync:true});
+  const robin=f.backends.get('robin');
+  const execute=robin.execute;
+  robin.execute=async(...args)=>{
+   if(!cancel)throw new AppError(502,'synthetic failure','fixture_denied');
+   const result=await execute(...args);
+   controller.abort();
+   return result;
+  };
+  let exchanged=false;
+  const grants={read:async()=>({}),bindRobin:async()=>{exchanged=true;}};
+  await assert.rejects(syncBrowserCredential({...f,grants,verify},{
+   account_id:id,expected_email:old.email,target:'robin',oauth_token:'synthetic',
+  },controller.signal),{code:cancel?'cancelled':'fixture_denied'});
+  assert.equal(exchanged,true);
+  assert.equal(f.get().a.grants.robin,'authenticated');
+  assert.deepEqual(f.get().a.backend_enabled,{aist:false,robin:false});
+  assert.equal(f.get().a.enabled,false);
+ }
+});

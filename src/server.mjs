@@ -138,7 +138,7 @@ export async function createApplication(options = {}) {
   if(options.aistudio)backends.register("aist",options.aistudio);
   else backends.register("aist",new AIStudio({dataDir,logger,engine:new BrowserEngine({root:dataDir,logger,accounts:googleAccounts,vault:authVault,credentialProvider:async id=>(await googleGrants.read(id)).aist})}));
   backends.register("robin",options.robin||new Robin({dataDir,logger,accounts:googleAccounts,tokenProvider:id=>googleGrants.robinToken(id)}));
-  const browserSync=new BrowserSync({auth,accounts:googleAccounts,queue,logger,process:options.browserSyncProcess|| ((input,signal,progress)=>syncBrowserCredential({accounts:googleAccounts,grants:googleGrants,verify:(id,backend,signal,step)=>verifyGoogleAccount({accounts:googleAccounts,backends},id,backend,signal,step)},input,signal,progress))});
+  const browserSync=new BrowserSync({auth,accounts:googleAccounts,queue,logger,process:options.browserSyncProcess|| ((input,signal,progress)=>syncBrowserCredential({accounts:googleAccounts,grants:googleGrants,verify:(id,backend,signal,step)=>verifyGoogleAccount({accounts:googleAccounts,backends},id,backend,signal,step,{enableRobinAfterSync:true})},input,signal,progress))});
   backends.register("agy",{status:()=>({state:"managed",active_requests:queue.running}),close:async()=>{}});
   async function perform(params, signal, context={}) {
     const existing = params.session_id && params.session_id !== "new" ? sessions.get(params.session_id, context.owner) : null;

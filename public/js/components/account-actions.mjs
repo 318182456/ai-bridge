@@ -1,4 +1,5 @@
 import {el} from '../core.mjs';
+import {googleBackendEnabled} from './account-directory.mjs';
 const backendNames={aist:'AI Studio',robin:'Robin',agy:'Antigravity CLI'};
 // ASVS 1.2.1: account names and upstream messages are text, never HTML.
 export function createAccountActions({account,onOpen,onError,locked=false}){
@@ -14,7 +15,7 @@ export function createAccountActions({account,onOpen,onError,locked=false}){
   const list=el('div','','account-record-action-list');for(const action of groups.get('account'))list.append(action.button);menu.append(list);bar.append(menu);return{bar,manage};
  }
  function panel(statuses,onClose){
-  const cell=el('td','','detail-cell account-management-cell');cell.colSpan=8;
+  const cell=el('td','','detail-cell account-management-cell');cell.colSpan=7;
   const heading=el('div','','backend-manager-heading'),intro=el('div'),close=el('button','收起','secondary small');intro.append(el('strong','后端管理'),el('p','登录与启停在对应后端内操作；账号名称和记录在“账号操作”中管理。','muted'));close.type='button';close.onclick=onClose;heading.append(intro,close);
   const grid=el('div','','backend-manager-grid');
   for(const id of ['aist','robin','agy']){
@@ -35,7 +36,12 @@ export function accountBackendStates(account){
  const result={};
  const native=account.native;
  result.agy=!native?{label:'未关联',tone:'muted'}:{label:({not_logged_in:'未登录',ready:native.enabled?'已启用':'已停用',account_suspended:'账号已停用',login_required:'需重新登录',generation_unverified:'待校验'})[native.status]||'待处理',tone:native.enabled&&native.status==='ready'?'status-ready':'muted'};
- for(const id of ['aist','robin']){const g=account.google,grant=g?.grants?.[id]||'not_authorized',enabled=g?.backend_enabled?.[id]??g?.enabled,error=g?.verification?.[id]?.state==='failed'?g.verification[id].message:null;
+ for(const id of ['aist','robin']){const g=account.google,grant=g?.grants?.[id]||'not_authorized',enabled=googleBackendEnabled(g,id),error=g?.verification?.[id]?.state==='failed'?g.verification[id].message:null;
+  if(id==='robin'&&grant==='needs_conversation_cleanup'){
+   const detail=error?'最近校验：'+error+' ':'';
+   result[id]={label:'会话清理待确认',tone:'status-error',error:'上次请求未确认 Robin 会话已清理，已暂停调度。'+detail+'请更新 Robin 凭据并完成校验。'};
+   continue;
+  }
   result[id]={label:grant==='not_authorized'?'未登录':!enabled?'已停用':error?'校验失败':({verified:'已启用',synced:'已同步 · 待校验',authenticated:'已授权 · 待校验',needs_attention:'需处理'})[grant]||'需处理',tone:enabled&&error?'status-error':enabled&&grant==='verified'?'status-ready':'muted',error:enabled?error:null};
  }
  return result;

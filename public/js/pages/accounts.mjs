@@ -1,6 +1,6 @@
 import {createAccountActions,accountBackendStates} from '../components/account-actions.mjs';
 import {mountBrowserSync} from "../components/browser-sync.mjs";
-import {accountDirectory} from "../components/account-directory.mjs";
+import {accountDirectory,googleBackendAuthorized,googleBackendEnabled} from "../components/account-directory.mjs";
 import {el,number as count,fmtDate,note} from "../core.mjs";
 export function mount(ctx){
   const $=ctx.$,text=el,api=ctx.api,refresh=()=>ctx.refresh();
@@ -11,12 +11,12 @@ export function mount(ctx){
   function visibleAccounts(){
     const query=$("accountSearch").value.trim().toLowerCase(),status=$("accountStatus").value;
     return directory().filter(a=>(!query||[a.identity,a.name,a.id,a.google?.id].join(" ").toLowerCase().includes(query))&&
-      (!status||(status==="enabled"?a.any_enabled:status==="disabled"?!a.any_enabled:!a.checked_at||["login_required","account_suspended"].includes(a.status)||Object.values(a.google?.verification||{}).some(v=>v.state==="failed")||Object.values(a.google?.grants||{}).includes("needs_attention"))));
+      (!status||(status==="enabled"?a.any_enabled:status==="disabled"?!a.any_enabled:!a.checked_at||["login_required","account_suspended"].includes(a.status)||Object.values(a.google?.verification||{}).some(v=>v.state==="failed")||Object.values(a.google?.grants||{}).some(grant=>["needs_attention","needs_conversation_cleanup"].includes(grant)))));
   }
   function selectionInfo(){$("selectionCount").textContent=selected.size?"已选 "+selected.size+" 个账号":"未选择账号";$("bulkEnable").disabled=$("bulkDisable").disabled=!selected.size;}
   function feedbackRow(id,title){
     expanded.set(id,title);loginPanels.delete(id);
-    const cell=text("td","","detail-cell");cell.colSpan=8;cell.append(text("strong",title));panels.set(id,cell);
+    const cell=text("td","","detail-cell");cell.colSpan=7;cell.append(text("strong",title));panels.set(id,cell);
     renderAccounts();return cell;
   }
   function renderQuota(account){
@@ -53,7 +53,7 @@ export function mount(ctx){
   }
   async function ensureQuotas(force=false){
     if(quotaLoop)return;quotaLoop=true;
-    const accounts=state.accounts.filter(a=>a.checked_at&&a.status==="ready");let count=0;
+    const accounts=state.accounts.filter(a=>a.checked_at&&a.status==="ready"&&(force||a.enabled));let count=0;
     try{for(const a of accounts){
       if(!active)break;
       const stale=!a.quota?.updated_at||Date.now()-Date.parse(a.quota.updated_at)>state.settings.quota_cache_seconds*1000;
@@ -70,7 +70,7 @@ function renderAccounts() {
     const row = document.createElement("tr");
     const identity = text("td", a.identity);
     if(a.google&&a.name!==a.identity)identity.append(text("small",a.name));
-    identity.append(text("small", a.id),text("small",a.model_count+" 个缓存模型"));
+    identity.append(text("small", a.id),text("small",a.model_count+" 个可调用模型"));
     const selectCell=text("td"),check=document.createElement("input");
     check.type="checkbox";check.disabled=!a.native;check.checked=selected.has(a.id);check.setAttribute("aria-label","选择 "+a.name);
     check.onchange=()=>{check.checked?selected.add(a.id):selected.delete(a.id);selectionInfo();};selectCell.append(check);
@@ -79,7 +79,7 @@ function renderAccounts() {
     const statuses=accountBackendStates(a),channels=text("td","","account-backend-status");
     for(const id of ['aist','robin','agy']){if(!a.google&&id!=='agy')continue;const status=statuses[id],line=text('div','','account-backend-line');line.append(text('span',id==='aist'?'AIST':id==='robin'?'Robin':'agy','backend-short-name'),text('span',status.label,status.tone));channels.append(line);}
     row.append(selectCell,identity,channels,quota5,quotaWeek,
-      text("td",count(a.requests)+" / "+count(a.successes)+" / "+count(a.failures)),text("td",a.token_reports?count(a.total_tokens):"未报告"));
+      text("td",count(a.requests)+" / "+count(a.successes)+" / "+count(a.failures)));
     const ops=document.createElement('td');
     const actions=createAccountActions({account:a,locked:["starting","running","submitted","checking"].includes(loginStates.get(a.id)),onError:e=>feedbackRow(a.id,'操作失败').append(text('p',e.message,'status-error')),onOpen:()=>{for(const [id,title]of expanded)if(title==='后端管理'&&id!==a.id)expanded.delete(id);expanded.set(a.id,'后端管理');loginPanels.delete(a.id);renderAccounts();document.getElementById('detail-'+a.id)?.querySelector('button')?.focus();}});
     const button=actions.add;
@@ -110,7 +110,7 @@ function renderAccounts() {
       button("登录 / 更新凭据",()=>localLogin.begin(a.google.id,"robin"),{backend:"robin",kind:"login"});
       for(const [backend,label] of [["aist","AIST"],["robin","Robin"]])button("校验并测试",async()=>{const cell=feedbackRow(a.id,"正在读取 "+label+" 模型目录并进行一次实际测试…");try{const result=await api("/api/backends/"+backend+"/accounts/"+a.google.id+"/verify",{method:"POST",data:{}});await refresh();feedbackRow(a.id,label+" 校验通过").append(text("p",result.model+" · "+result.models+" 个模型，已完成一次实际生成。"));}catch(error){await refresh();feedbackRow(a.id,label+" 校验失败").append(text("p",error.message,"status-error"));}},{backend,kind:"verify"});
 
-      for(const [id,label]of [["aist","AIST"],["robin","Robin"]]){const enabled=a.google.backend_enabled?.[id]??a.google.enabled,authorized=["verified","authenticated",...(id==="aist"?["synced"]:[])].includes(a.google.grants?.[id]);const toggle=button(enabled?"停用":"启用",async()=>{await api("/api/backends/aist/accounts/"+a.google.id,{method:"PATCH",data:{backend:id,enabled:!enabled}});expanded.delete(a.id);panels.delete(a.id);await refresh();},{backend:id,kind:"toggle"});if(!authorized&& !enabled){toggle.disabled=true;toggle.title="请先完成此后端的凭据同步或授权";}}
+      for(const id of ["aist","robin"]){const enabled=googleBackendEnabled(a.google,id);const toggle=button(enabled?"停用":"启用",async()=>{await api("/api/backends/aist/accounts/"+a.google.id,{method:"PATCH",data:{backend:id,enabled:!enabled}});expanded.delete(a.id);panels.delete(a.id);await refresh();},{backend:id,kind:"toggle"});if(!googleBackendAuthorized(a.google,id)){toggle.disabled=true;toggle.title="请先完成此后端的凭据同步或授权";}}
       for(const [backend,label]of [["aist","AIST"],["robin","Robin"]])button("删除 "+label+" 授权",async()=>{
         const cell=feedbackRow(a.id,"删除 "+label+" 授权");cell.append(text("p","仅删除此账号的 "+label+" 登录资料、模型缓存和错误状态；其他后端、账号记录及历史用量保留。再次使用需重新登录。","muted"));
         const confirm=text("button","确认删除 "+label+" 授权","secondary danger");confirm.onclick=async()=>{confirm.disabled=true;try{await api("/api/backends/"+backend+"/accounts/"+a.google.id+"/authorization",{method:"DELETE"});expanded.delete(a.id);panels.delete(a.id);await refresh();feedbackRow(a.id,label+" 授权已删除");}catch(e){cell.append(text("p",e.message,"status-error"));confirm.disabled=false;}};cell.append(confirm);
@@ -166,7 +166,7 @@ function renderAccounts() {
     const {bar,manage}=actions.row();manage.id='account-action-'+a.id;manage.setAttribute('aria-expanded',String(expanded.get(a.id)==='后端管理'));
     ops.append(bar);
     row.append(ops);
-    const labels=['','账号','后端状态','agy · 5 小时剩余','agy · 周额度剩余','请求 / 成功 / 失败','报告 Token',''];Array.from(row.children).forEach((cell,i)=>cell.dataset.label=labels[i]);
+    const labels=['','账号','后端状态','agy · 5 小时剩余','agy · 周额度剩余','调用次数（总计 / 成功 / 失败）',''];Array.from(row.children).forEach((cell,i)=>cell.dataset.label=labels[i]);
     rows.append(row);
     renderQuota(a);
     if (expanded.has(a.id)) {
@@ -174,7 +174,7 @@ function renderAccounts() {
       detail.id = "detail-" + a.id;
       detail.className = "nearby";
       const cell = document.createElement("td");
-      cell.colSpan = 8;
+      cell.colSpan = 7;
       if(expanded.get(a.id)==='后端管理'){
         const manager=actions.panel(statuses,()=>{expanded.delete(a.id);panels.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();});manager.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();expanded.delete(a.id);renderAccounts();document.getElementById('account-action-'+a.id)?.focus();}});detail.append(manager);rows.append(detail);continue;
       }
@@ -195,7 +195,7 @@ function renderAccounts() {
         directory().length?"没有匹配的账号":"还没有账号，添加后完成官方授权即可使用。",
         "empty",
       );
-    cell.colSpan = 8;
+    cell.colSpan = 7;
     row.classList.add("account-empty-row");
     row.append(cell);
     rows.append(row);
