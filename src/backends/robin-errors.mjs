@@ -2,6 +2,7 @@ import {AppError} from "../common.mjs";
 
 const rpcByPhase = {
   catalog: "GetUserStatus",
+  quota: "GetUsageInfo",
   generation: "ProcessQuery",
   cleanup: "DeleteConversation",
 };

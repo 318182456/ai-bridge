@@ -166,6 +166,12 @@ html,body{height:100%;overflow:hidden}.app-layout{height:100dvh;min-height:0}.ma
 .backend-card-controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}.backend-card-controls button{min-height:34px}
 .backend-error-message{font-size:13px;line-height:1.6;margin:10px 0 0}
 .robin-diagnostic{margin-top:10px;border-left:2px solid var(--danger);background:var(--danger-soft);border-radius:4px;padding:8px 10px;font-size:12px}.robin-diagnostic p{margin:3px 0}.robin-diagnostic small{margin-top:4px}
+.robin-quota,.robin-terms{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.robin-quota-header{display:flex;align-items:center;justify-content:space-between;gap:10px}.robin-quota-header strong{font-size:13px}
+.robin-quota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:8px;margin-top:9px}
+.robin-quota-window{border:1px solid var(--line);border-radius:7px;background:var(--soft);padding:8px 10px}
+.robin-quota-window .quota-label,.robin-quota-window .quota-label strong{font-size:12px}.robin-quota-window small,.robin-quota-time{margin-top:6px}
+.robin-terms-preview{margin-top:9px;border:1px solid var(--line);background:var(--soft);padding:10px;border-radius:7px}.robin-terms-preview p{margin:0 0 6px}
 .backend-danger-actions{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);font-size:11px}.backend-danger-actions summary{cursor:pointer;color:var(--muted)}.backend-danger-actions small{font-size:10px;margin:7px 0}.backend-danger-actions button{margin-top:4px}
 .account-action-bar :focus-visible,.account-management-cell :focus-visible{outline:2px solid var(--primary);outline-offset:3px}
 [data-page=accounts] #workspace{display:flex;flex-direction:column;overflow:hidden}

@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {join} from "node:path";
 import {RobinRPC} from "./robin-rpc.mjs";
 import {robinError} from "./robin-errors.mjs";
+import {decodeRobinQuota} from "./robin-quota.mjs";
 import {message,decodeModes,queryFrames,decodeAnswer} from "./robin-wire.mjs";
 import {prepareChat,toolMessage} from "../chat.mjs";
 import {AppError,object} from "../common.mjs";
@@ -86,6 +87,22 @@ export class Robin {
  async deleteConversation(account,conversation,options){
   try{for await(const _ of this.callWithRenewal(account,"DeleteConversation",[{data:message([[1,conversation],[2,message([[4,2]])]])}],options)){} }
   catch(error){throw robinError(error,"cleanup");}
+ }
+ async quota(account, parentSignal){
+  const timeout = AbortSignal.timeout(30000);
+  const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
+  let payload;
+  try {
+   const request = message([[1, message([[4, 2]])]]);
+   for await (const frame of this.callWithRenewal(account, "GetUsageInfo", [{data: request}], {signal})) {
+    if (payload) throw new AppError(502, "Robin 返回了多条额度响应", "invalid_robin_quota");
+    payload = frame;
+   }
+   return {checked_at: new Date().toISOString(), windows: decodeRobinQuota(payload)};
+  } catch (error) {
+   if (timeout.aborted && !parentSignal?.aborted) throw new AppError(504, "Robin 额度查询超时", "backend_timeout");
+   throw robinError(error, "quota");
+  }
  }
  async modes(account,signal){const cache=this.cache.get(account.id);if(cache&&Date.now()-cache.at<300000)return cache.models;let models=[];
   try{

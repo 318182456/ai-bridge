@@ -5,7 +5,16 @@ import {GrpcDecoder,grpc} from "./robin-wire.mjs";
 import {AppError} from "../common.mjs";
 import {robinError,robinPreconditionReason} from "./robin-errors.mjs";
 
-const phases = new Map([["GetUserStatus","catalog"],["ProcessQuery","generation"],["DeleteConversation","cleanup"]]);
+const phases = new Map([
+ ["GetUserStatus","catalog"],["GetUsageInfo","quota"],["ProcessQuery","generation"],["DeleteConversation","cleanup"],
+ ["GetTermsOfServiceVersion","terms_version"],["AcceptTermsOfService","terms_accept"],
+]);
+const incompleteUnary={
+ cleanup:["Robin 未确认会话已清理","backend_cleanup_unconfirmed"],
+ quota:["Robin 未确认额度查询完成","invalid_robin_quota"],
+ terms_version:["Robin 未确认条款查询完成","invalid_robin_terms_response"],
+ terms_accept:["Robin 未确认收到条款确认","invalid_robin_terms_response"],
+};
 export class RobinRPC {
  constructor({origin="https://robinfrontend-pa.googleapis.com",timeout=180000,cleanupTimeout=5000,connect=http2.connect,connectTLS:tlsConnector=connectTLS}={}){Object.assign(this,{origin,timeout,cleanupTimeout,connect,tlsConnector});this.session=null;this.users=0;this.idle=null;}
  async sessionFor(signal){
@@ -29,7 +38,8 @@ export class RobinRPC {
   clearTimeout(this.idle);this.users++;
   const controller=new AbortController(),cancel=()=>controller.abort();
   signal?.addEventListener("abort",cancel,{once:true});
-  const timeout=method==="DeleteConversation"?Math.min(this.timeout,this.cleanupTimeout):this.timeout;
+  const operationTimeout=phase==='cleanup'?this.cleanupTimeout:incompleteUnary[phase]?20000:this.timeout;
+  const timeout=Math.min(this.timeout,operationTimeout);
   const timer=setTimeout(cancel,timeout);timer.unref?.();
   let stream,writer,status=null,invalidStatus=false,httpStatus=0,reason=null,receivedData=false;
   const readStatus=headers=>{
@@ -47,8 +57,8 @@ export class RobinRPC {
    writer=(async()=>{for(const frame of frames){if(controller.signal.aborted)break;stream.write(grpc(frame.data));if(frame.delay)await sleep(frame.delay,undefined,{signal:controller.signal});}if(!bidi&&!controller.signal.aborted)stream.end();})();writer.catch(()=>{});
    const decoder=new GrpcDecoder();for await(const bytes of stream){if(controller.signal.aborted)break;if(bytes.length)receivedData=true;for(const payload of decoder.feed(bytes))yield payload;}
    if(controller.signal.aborted)throw cancelled();
-   if(method==="DeleteConversation"&&httpStatus===200&&!invalidStatus&&status===null)
-    throw robinError(new AppError(502,"Robin 未确认会话已清理","backend_cleanup_unconfirmed"),phase);
+   if(httpStatus===200&&!invalidStatus&&status===null&&incompleteUnary[phase])
+    throw robinError(new AppError(502,...incompleteUnary[phase]),phase);
    if(httpStatus!==200||invalidStatus||(status!==null&&status!==0)){
     const suffix=status!=null&&status!==0?"（gRPC "+status+"）":"";
     const error=robinError(new AppError(status===16?401:status===7?403:status===8?429:502,"Robin 上游拒绝请求"+suffix,"backend_rpc_failed"),phase,status,reason);

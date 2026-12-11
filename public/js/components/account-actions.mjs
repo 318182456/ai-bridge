@@ -3,6 +3,79 @@ import {googleBackendEnabled} from './account-directory.mjs';
 const backendNames={aist:'AI Studio',robin:'Robin',agy:'Antigravity CLI'};
 const robinPhaseNames={authorization:'授权 / 访问令牌',catalog:'读取模型目录',generation:'生成',cleanup:'清理会话'};
 const reauthCodes=new Set(['backend_auth_required','google_auth_invalid_grant','google_auth_bad_authentication','google_auth_needs_browser','google_auth_captcha','google_auth_terms_required']);
+const robinQuotaWindows=[['five_hour','5 小时共享额度'],['weekly','每周共享额度']];
+const percent=new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:1});
+
+function robinQuotaPanel(load){
+ const section=el('section','','robin-quota');
+ section.setAttribute('aria-label','Robin 额度');
+ const header=el('div','','robin-quota-header'),button=el('button','查询额度','secondary small');
+ button.type='button';header.append(el('strong','Robin 额度'),button);
+ const status=el('p','','feedback');status.setAttribute('role','status');
+ const result=el('div','','robin-quota-result');result.hidden=true;
+ button.onclick=async()=>{
+  button.disabled=true;status.className='feedback';status.textContent='正在查询额度…';
+  try{
+   const snapshot=await load();
+   const windows=snapshot.windows||[];
+   const cards=el('div','','robin-quota-grid');
+   for(const [type,label] of robinQuotaWindows){
+    const matches=windows.filter(window=>window.type===type);
+    for(const window of matches.length?matches:[null]){
+     const row=el('div','','robin-quota-window');
+     const fraction=window?.remaining_fraction,known=Number.isFinite(fraction)&&fraction>=0&&fraction<=1;
+     const title=el('div','','quota-label');title.append(el('span',label),el('strong',known?'剩余 '+percent.format(fraction):'未提供'));
+     row.append(title);
+     if(window?.label)row.append(el('small',window.label));
+     if(known){
+      const progress=el('progress');progress.max=1;progress.value=fraction;
+      progress.setAttribute('aria-label',[label,window.label,'剩余'].filter(Boolean).join(' '));row.append(progress);
+     }
+     if(window?.refresh_at)row.append(el('small','窗口更新 '+fmtDate(window.refresh_at)));
+     cards.append(row);
+    }
+   }
+   result.replaceChildren(cards,el('small','查询时间 '+fmtDate(snapshot.checked_at),'robin-quota-time'));
+   result.hidden=false;status.textContent='';button.textContent='刷新额度';
+  }catch(error){
+   status.className='feedback error';status.textContent=error.message+(result.hidden?'':'（仍显示上次查询结果）');
+  }finally{button.disabled=false;}
+ };
+ section.append(header,status,result);
+ return section;
+}
+
+function robinTermsPanel({preview,accept},identity){
+ const section=el('section','','robin-terms');section.setAttribute('aria-label','Robin 服务条款');
+ const header=el('div','','robin-quota-header'),view=el('button','查看条款','secondary small');
+ view.type='button';header.append(el('strong','Gemini 服务条款'),view);
+ const status=el('p','','feedback');status.setAttribute('role','status');
+ const details=el('div','','robin-terms-preview');details.hidden=true;
+ view.onclick=async()=>{
+  view.disabled=true;details.hidden=true;details.replaceChildren();
+  status.className='feedback';status.textContent='正在读取 Google 条款版本…';
+  try{
+   const snapshot=await preview(),original=new URL(snapshot.url);
+   if(original.protocol!=='https:'||original.username||original.password)throw Error('未取得可安全打开的条款原文链接');
+   const link=el('a','打开条款原文');link.href=original.href;link.target='_blank';link.rel='noopener noreferrer';
+   const version=el('p','版本 '+snapshot.version+' · 可确认至 '+fmtDate(snapshot.expires_at));
+   const controls=el('div','','backend-card-controls'),confirm=el('button','我同意，提交确认','small'),cancel=el('button','取消','secondary small');
+   confirm.type=cancel.type='button';controls.append(confirm,cancel);
+   details.append(el('p',identity),version,link,controls);details.hidden=false;status.textContent='';link.focus();
+   const reset=()=>{details.hidden=true;details.replaceChildren();view.disabled=false;view.focus();};
+   cancel.onclick=()=>{status.textContent='';reset();};
+   confirm.onclick=async()=>{
+    confirm.disabled=cancel.disabled=true;status.textContent='正在提交条款确认…';
+    try{
+     const receipt=await accept({preview_id:snapshot.preview_id,version:snapshot.version,confirmed:true});
+     status.textContent='Google 已确认版本 '+receipt.version+'。如需恢复调用，请继续处理清理并校验。';
+    }catch(error){status.className='feedback error';status.textContent=error.message;}
+    finally{reset();}
+   };
+  }catch(error){status.className='feedback error';status.textContent=error.message;view.disabled=false;}
+ };
+ section.append(header,status,details);return section;
+}
 export function appendRobinDiagnostic(container,failure){
  const diagnostic=failure?.diagnostic;
  if(!diagnostic)return;
@@ -16,7 +89,7 @@ export function appendRobinDiagnostic(container,failure){
  container.append(details);
 }
 // ASVS 1.2.1: account names and upstream messages are text, never HTML.
-export function createAccountActions({account,onOpen,onError,locked=false}){
+export function createAccountActions({account,onOpen,onError,loadRobinQuota,robinTerms,locked=false}){
  const groups=new Map(['aist','robin','agy','account'].map(id=>[id,[]]));
  function add(label,run,{backend='account',kind='secondary',danger=false}={}){
   const button=el('button',label,'secondary small'+(danger?' danger':''));button.type='button';button.disabled=locked&&!(backend==='agy'&&kind==='login');
@@ -45,6 +118,8 @@ export function createAccountActions({account,onOpen,onError,locked=false}){
    if(main&&id===primary){main.button.className='small';controls.append(main.button);}
    for(const action of available)if(action!==main||id!==primary)controls.append(action.button);
    card.append(controls);
+   if(id==='robin'&&robinTerms)card.append(robinTermsPanel(robinTerms,account.identity||account.name));
+   if(id==='robin'&&loadRobinQuota)card.append(robinQuotaPanel(loadRobinQuota));
    const dangerous=actions.filter(a=>a.danger);if(dangerous.length){const danger=el('details','','backend-danger-actions');danger.append(el('summary','删除授权'));danger.append(el('small','移除登录资料；账号与历史用量保留。'));for(const action of dangerous)danger.append(action.button);card.append(danger);}
    (id===primary?scroll:grid).append(card);
   }

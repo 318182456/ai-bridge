@@ -1,14 +1,33 @@
-import {AppError} from "../common.mjs";
+import {AppError,object} from "../common.mjs";
 import {registerKeys} from "./keys.mjs";
 import {registerSettings} from "./settings.mjs";
 import {registerRecords,recordStats} from "./records.mjs";
 export function registerAdmin(ctx){
-  const {register,send,store,body,quotas,logger,sessions,googleAccounts}=ctx;
+  const {register,send,store,body,quotas,logger,sessions,googleAccounts,queue,backends}=ctx;
+  const robinQuotaSnapshots=new Map();
   registerKeys(ctx);registerSettings(ctx);registerRecords(ctx);
   register("GET",/^\/api\/accounts\/(a_[a-f0-9]{16})\/quota$/,"read",async({res,match})=>send(res,quotas.view(match[1])));
   register("POST",/^\/api\/accounts\/(a_[a-f0-9]{16})\/quota$/,"mutation",async({req,res,match})=>{
     const input=await body(req);if(input.force!=null&&typeof input.force!=="boolean")throw new AppError(400,"force 必须为布尔值");
     store.get(match[1]);quotas.refresh(match[1],{force:input.force===true});send(res,quotas.view(match[1]),202);
+  });
+  register("POST",/^\/api\/backends\/robin\/accounts\/(g_[a-f0-9]{24})\/quota$/,"mutation",async({req,res,match,signal})=>{
+    if(Object.keys(object(await body(req))).length)throw new AppError(400,"Robin 额度查询无需参数");
+    const id=match[1];
+    const snapshot=await queue.add(async jobSignal=>{
+      const account=await googleAccounts.get(id);
+      const grant=account.grants?.robin;
+      if(!["authenticated","verified","needs_conversation_cleanup"].includes(grant))
+        throw new AppError(409,"请先授权 Robin","backend_auth_required");
+      const now=Date.now();
+      for(const [key,cached] of robinQuotaSnapshots)if(cached.expires<=now)robinQuotaSnapshots.delete(key);
+      const cached=robinQuotaSnapshots.get(id);
+      if(cached?.account===account&&cached.syncedAt===account.synced_at&&cached.grant===grant)return cached.value;
+      const value=await backends.get("robin").quota(account,jobSignal);
+      robinQuotaSnapshots.set(id,{account,syncedAt:account.synced_at,grant,expires:Date.now()+30000,value});
+      return value;
+    },signal,{sharedKey:id,resource:"robin-quota:"+id,metadata:{kind:"quota",summary:"查询 Robin 额度"}});
+    send(res,snapshot);
   });
   register("POST","/api/accounts/bulk","mutation",async({req,res})=>{
     const input=await body(req);

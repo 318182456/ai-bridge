@@ -1,6 +1,7 @@
 import {manageProcess} from './runtime/lifecycle.mjs';
 import {registerBackendAuthorization} from './admin/backend-authorization.mjs';
 import {registerGoogleAccounts} from './admin/google-accounts.mjs';
+import {registerRobinTerms} from './admin/robin-terms.mjs';
 import {backendEnabled} from './backends/account-state.mjs';
 import {syncBrowserCredential} from './backends/browser-credential-sync.mjs';
 import {BrowserSync,registerBrowserSync} from "./admin/browser-sync.mjs";
@@ -209,6 +210,7 @@ export async function createApplication(options = {}) {
   registerBackendAuthorization({register,send,accounts:googleAccounts,grants:googleGrants,backends,queue,sync:browserSync,store,sessions,runner,loginManager,authVault,dataDir});
   registerBrowserSync({register,send,body,auth,sync:browserSync,script:browserSyncScript});
   registerGoogleAccounts({register,send,body,accounts:googleAccounts,store,queue,sync:browserSync,browser:backends.get("aist").engine?.browser||{}});
+  registerRobinTerms({register,send,body,accounts:googleAccounts,grants:googleGrants,backends,queue,owner:sessionOwner,checkSession:req=>auth.check(req,"mutation")});
   register("POST",/^\/api\/backends\/(aist|robin)\/accounts\/(g_[a-f0-9]{24})\/verify$/,"mutation",async({req,res,match,signal})=>{
     const input=await body(req),[,backend,accountId]=match;
     if(!input||typeof input!=="object"||Array.isArray(input)||

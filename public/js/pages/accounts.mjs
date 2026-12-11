@@ -129,7 +129,13 @@ function renderAccounts() {
      row.append(calls);
      if(robin){const last=text('td',fmtDate(a.google.verification?.robin?.checked_at),'account-checked');last.dataset.label='最近校验';row.append(last);}
      const ops=text('td','','account-operations');
-    const actions=createAccountActions({account:a,locked:["starting","running","submitted","checking"].includes(loginStates.get(a.id)),onError:e=>feedbackRow(a.id,'操作失败').append(text('p',e.message,'status-error')),onOpen:()=>{for(const [id,title]of expanded)if(title==='后端管理'&&id!==a.id)expanded.delete(id);expanded.set(a.id,'后端管理');loginPanels.delete(a.id);renderAccounts();document.getElementById('detail-'+a.id)?.querySelector('button')?.focus();}});
+    const robinPath=a.google&&['verified','authenticated','needs_conversation_cleanup','needs_attention'].includes(a.google.grants?.robin)?'/api/backends/robin/accounts/'+a.google.id:null;
+    const actions=createAccountActions({account:a,loadRobinQuota:robinPath&&a.google.grants.robin!=='needs_attention'?()=>api(robinPath+'/quota',{method:'POST',data:{}}):undefined,
+      robinTerms:robinPath?{
+        preview:()=>api(robinPath+'/terms/preview',{method:'POST',data:{}}),
+        accept:data=>api(robinPath+'/terms/accept',{method:'POST',data}),
+      }:undefined,
+      locked:["starting","running","submitted","checking"].includes(loginStates.get(a.id)),onError:e=>feedbackRow(a.id,'操作失败').append(text('p',e.message,'status-error')),onOpen:()=>{for(const [id,title]of expanded)if(title==='后端管理'&&id!==a.id)expanded.delete(id);expanded.set(a.id,'后端管理');loginPanels.delete(a.id);renderAccounts();document.getElementById('detail-'+a.id)?.querySelector('button')?.focus();}});
     const button=actions.add;
     button("改名", async () => {
       const cell = feedbackRow(a.id, "修改账号名称");
