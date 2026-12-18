@@ -1,3 +1,4 @@
+import {cleanupPlan} from './robin-recovery.mjs';
 import {backendEnabled} from './account-state.mjs';
 import {GoogleAccounts} from "./google-store.mjs";
 import {randomUUID} from "node:crypto";
@@ -29,6 +30,7 @@ export class Robin {
    const known=ownsConversationId(conversation)&&(pending.has(conversation)||pending.size<MAX_PENDING_CONVERSATIONS);
    if(known)pending.add(conversation);
    current.robin_cleanup={pending:[...pending],unknown:!!previous?.unknown||!known||uncertainConversation,restore_enabled:previous?.restore_enabled??backendEnabled(current,"robin")};
+   if(!previous)current.robin_cleanup_retry=cleanupPlan(current,failure,0);
    const aist=backendEnabled(current,"aist");
    current.backend_enabled={aist,robin:false};current.enabled=aist;
    current.grants={...current.grants,robin:"needs_conversation_cleanup"};

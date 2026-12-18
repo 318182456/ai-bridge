@@ -10,6 +10,7 @@ import {Postgres} from "./storage/postgres.mjs";
 import {SQLite} from "./storage/sqlite.mjs";
 import {AuthVault} from "./storage/auth-vault.mjs";
 import {BrowserEngine} from "./backends/browser-engine.mjs";
+import {startRecovery} from './backends/robin-recovery.mjs';
 import {verifyGoogleAccount} from "./backends/account-verification.mjs";
 import {CatalogRefresh} from "./backends/catalog-refresh.mjs";
 import {modelCatalog,publicModels} from "./backends/catalog.mjs";
@@ -611,6 +612,7 @@ export async function createApplication(options = {}) {
       else send(res, value, status === 499 ? 408 : status);
     }
   });
+  const recovery = startRecovery({server,accounts:googleAccounts,backends,queue,logger,verify:verifyGoogleAccount});
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   return {
@@ -624,7 +626,7 @@ export async function createApplication(options = {}) {
     sessions,
     tasks,
     backends,
-    browserSync,catalogRefresh,
+    browserSync,catalogRefresh,recovery,
     logger,
     catalog: routes.map(({ method, path, access }) => ({
       method,

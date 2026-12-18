@@ -8,6 +8,7 @@ export function manageProcess(app,{runtime=process,timeoutMs=10000,setTimer=setT
   stopping=Promise.resolve().then(async()=>{
    // Stop accepting work before shutting down providers or touching snapshots.
    app.server.close();app.server.closeIdleConnections?.();app.tasks.close();app.loginManager.close();
+   await app.recovery?.close();
    await Promise.allSettled([app.browserSync.close(),app.catalogRefresh.close(),app.store.pending,app.backends.close(),app.runner.close()]);
    await app.authVault?.close();await app.storage?.close();
   }).catch(()=>{exitCode=1;}).finally(()=>{clearTimer(deadline);exit();});return stopping;

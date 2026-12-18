@@ -16,7 +16,7 @@ const incompleteUnary={
  terms_accept:["Robin 未确认收到条款确认","invalid_robin_terms_response"],
 };
 export class RobinRPC {
- constructor({origin="https://robinfrontend-pa.googleapis.com",timeout=180000,cleanupTimeout=5000,connect=http2.connect,connectTLS:tlsConnector=connectTLS}={}){Object.assign(this,{origin,timeout,cleanupTimeout,connect,tlsConnector});this.session=null;this.users=0;this.idle=null;}
+ constructor({origin="https://robinfrontend-pa.googleapis.com",timeout=180000,cleanupTimeout=15000,connect=http2.connect,connectTLS:tlsConnector=connectTLS}={}){Object.assign(this,{origin,timeout,cleanupTimeout,connect,tlsConnector});this.session=null;this.users=0;this.idle=null;}
  async sessionFor(signal){
   if(signal?.aborted)throw new AppError(499,"请求已取消","cancelled");
   const wait=promise=>signal?new Promise((resolve,reject)=>{const abort=()=>{signal.removeEventListener("abort",abort);reject(new AppError(499,"请求已取消","cancelled"));};signal.addEventListener("abort",abort,{once:true});promise.then(value=>{signal.removeEventListener("abort",abort);resolve(value);},error=>{signal.removeEventListener("abort",abort);reject(error);});if(signal.aborted)abort();}):promise;

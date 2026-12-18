@@ -116,7 +116,9 @@ function renderAccounts() {
      }
     const statuses=accountBackendStates(a),channels=text("td","","account-backend-status");
      const backendIds=robin?['robin']:['robin','aist','agy'].filter(id=>id==='agy'?a.native:a.google?.grants?.[id]&&a.google.grants[id]!=='not_authorized');
-     for(const id of backendIds){const status=statuses[id],line=text('div','','account-backend-line');if(!robin)line.append(text('span',id==='aist'?'AIST':id==='robin'?'Robin':'agy','backend-short-name'));line.append(text('span',status.label,'backend-state '+status.tone));channels.append(line);}
+     for(const id of backendIds){const status=statuses[id],line=text('div','','account-backend-line');if(!robin)line.append(text('span',id==='aist'?'AIST':id==='robin'?'Robin':'agy','backend-short-name'));line.append(text('span',status.label,'backend-state '+status.tone));channels.append(line);
+       if(status.progress)channels.append(text('small',status.progress,'muted'));
+     }
      if(!backendIds.length)channels.append(text('span','未授权','muted'));
      row.append(identity,channels);
      if(!robin){

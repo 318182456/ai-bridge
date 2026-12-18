@@ -41,3 +41,13 @@ test('Robin presents the latest RPC failure without treating gRPC 9 as lost auth
   assert.ok(contents.includes('生成 · ProcessQuery · gRPC 9'));assert.ok(contents.includes('Latest error'));assert.ok(!contents.includes('Old verification'));
  }finally{restore();}
 });
+
+test('Robin cleanup shows only scheduled retries and keeps manual or login recovery actionable',()=>{
+ const status=(state)=>accountBackendStates({google:{grants:{robin:'needs_conversation_cleanup'},
+  robin_cleanup_confirmation:state==='manual',robin_cleanup_retry:{status:state,attempts:2,next_at:'2026-12-18T16:20:00Z'}}}).robin;
+ assert.match(status('waiting').progress,/已重试 2 次.*2026\/12\/19 00:20:00/);
+ assert.equal(status('running').label,'正在自动清理');
+ assert.equal(status('exhausted').progress,'已重试 2 次');
+ assert.equal(status('auth').loginRequired,true);
+ assert.match(status('manual').error,/确认清理后再校验/);
+});

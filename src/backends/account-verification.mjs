@@ -29,10 +29,10 @@ export async function verifyGoogleAccount({accounts,backends},id,backend,signal,
   }
   const previous=backend==='robin'?{
    grants:current.grants,state:current.state,checked_at:current.checked_at,verification:current.verification,
-   enabled:current.enabled,backend_enabled:current.backend_enabled,robin_error:current.robin_error,robin_cleanup:current.robin_cleanup,
+   enabled:current.enabled,backend_enabled:current.backend_enabled,robin_error:current.robin_error,robin_cleanup:current.robin_cleanup,robin_cleanup_retry:current.robin_cleanup_retry,
   }:null;
   current.grants={...current.grants,[backend]:'verified'};current.state='ready';current.checked_at=new Date().toISOString();current.verification={...current.verification,[backend]:{state:'verified',model:model.id,checked_at:current.checked_at,duration_ms:Date.now()-started}};
-  if(backend==='robin'){delete current.robin_error;delete current.robin_cleanup;}
+  if(backend==='robin'){delete current.robin_error;delete current.robin_cleanup;delete current.robin_cleanup_retry;}
   if(activate)setBackendEnabled(current,'robin',true);
   try{await accounts.put(current);}catch(error){if(previous)Object.assign(current,previous);throw error;}
   await accounts.recordUsage?.(id,backend,true,result.usage?.total_tokens);
